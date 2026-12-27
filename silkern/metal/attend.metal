@@ -62,13 +62,17 @@ for (uint base = 0; base < length; base += 8) {
         peak[h] = top;
         added[h] = 0.0f;
     }
-    for (uint t = 0; t < 8 && base + t < length; ++t) {
-        float value[VALUES];
-        load<VALUES>(values + at[t] * VALUES, value);
-        for (uint h = 0; h < SHARED; ++h) {
-            const float w = simd_shuffle(share[h], ushort(4 * t));
+    // Two rows of values are read at once. Past the end a weight is zero and so is its row.
+    for (uint t = 0; t < 8 && base + t < length; t += 2) {
+        float value[2][VALUES];
+        for (uint i = 0; i < 2; ++i) load<VALUES>(values + at[t + i] * VALUES, value[i]);
+        for (uint i = 0; i < 2; ++i) for (uint h = 0; h < SHARED; ++h) {
+            const float w = simd_shuffle(share[h], ushort(4 * (t + i)));
             added[h] += w;
-            for (uint c = 0; c < VALUES; ++c) total[h][c] = fma(w, value[c], total[h][c]);
+            for (uint c = 0; c < VALUES; ++c) {
+                const float v = base + t + i < length ? value[i][c] : 0.0f;
+                total[h][c] = fma(w, v, total[h][c]);
+            }
         }
     }
     for (uint h = 0; h < SHARED; ++h) weight[h] = fma(weight[h], rescale[h], added[h]);
