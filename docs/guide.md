@@ -79,7 +79,8 @@ python -m pip install "silkern[gpu] @ https://github.com/StevenWang-CY/SILKern./
 ```
 
 Every function takes `out=`, the buffers to write into. A call that receives them allocates
-nothing, so the three steps can be captured in one CUDA graph and replayed:
+nothing, so the three steps can be captured in one CUDA graph and replayed. Only a list of partial
+results is copied into one tensor before `combine_cuda` can read it.
 
 ```python
 import gc
@@ -194,7 +195,7 @@ silkern-verify-mlx --require-device   # Apple silicon
 silkern-verify --require-device       # NVIDIA
 ```
 
-Each compares its backend with the Python reference, bit for bit, on nine geometries at up to 32
+Each compares its backend with the Python reference, bit for bit, on ten geometries at up to 32
 ranks. Exit status 0 means every cell passed, 1 that one failed, and 3 that `--require-device`
 found no backend.
 

@@ -18,6 +18,8 @@ reference's integers and the reference's 32 bits per value.
 | `dcp_interleave` | default 1 | Consecutive tokens a rank owns; divides `block_size` |
 | `strands` | default none | Power of two, at most 32, that `dcp_size` divides |
 
+Arrays hold int32. MLX ones may also hold uint32, as `argsort` returns them.
+
 A position `t` maps to a slot of this rank's cache as follows:
 
 ```text
@@ -45,8 +47,8 @@ arithmetic is float32.
 
 Each head reduces each strand on its own, over the segment's slots in order:
 
-1. **Logits.** The query is multiplied by `scale`. The channels are cut into 32 equal runs;
-   each run is summed with fma from left to right; the 32 sums fold in half.
+1. **Logits.** The query is multiplied by `scale`, by default `key_dim ** -0.5`. The channels are
+   cut into 32 equal runs; each run is summed with fma from left to right; the 32 sums fold in half.
 2. **Chunks of eight tokens.** `peak` becomes the largest logit so far. The running values are
    multiplied by `rescale = exp(old peak - peak)`, then every token adds `fma(w, v, values)` with
    `w = exp(logit - peak)`. The eight weights are added from left to right, and
@@ -89,10 +91,10 @@ the output has the same bits
 - on every backend that passes conformance on its device.
 
 **Conditions.** The selection must be the same, in the same order, on any number of ranks; if a
-selector orders it differently, sort each row first. Values must be finite; a NaN in a selected
-token reaches the output. Slots must fit int32. Equality between Apple and other devices also
-needs nonzero queries, keys and values of at least 2<sup>-20</sup> in magnitude, about 1e-6: from there no
-result can be subnormal.
+selector orders it differently, sort each row first. Queries, keys and values must be finite; a NaN
+in a selected token still reaches the output. Slots must fit int32. Equality between Apple and other
+devices also needs nonzero queries, keys and values of at least 2<sup>-20</sup> in magnitude, about 1e-6: from
+there no result can be subnormal. In a float16 cache, smaller keys and values are harmless too.
 
 **Not covered.** Another value of `strands` or `dcp_interleave` is another reduction with
 other bits, and so is another library's attention kernel. The rest of the model is the

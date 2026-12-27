@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
-BLOCK_SIZE, TOKENS, WIDTH = 64, 8192, 2048  # tokens in a block, in a query's cache, and selected
+BLOCK_SIZE, TOKENS, WIDTH = 64, 32768, 2048  # tokens in a block, in a query's cache, and selected
 
 
 class Shape(NamedTuple):

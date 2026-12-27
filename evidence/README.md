@@ -7,8 +7,8 @@ it was made with, and the figures and tables are drawn from these files.
 |---|---|---|
 | `conformance-apple-m5-max.json` | The conformance suite on Metal, and its localization checks for MLX on the CPU | `silkern-verify-mlx --json` |
 | `conformance-nvidia-t4.json` | The conformance suite for both CUDA localizers, with graph replay, allocation and guarded buffers | `silkern-verify --json` |
-| `cost-apple-m5-max.json` | Microseconds per layer on Apple silicon | `python -m bench.apple --output FILE` |
-| `cost-nvidia-t4.json` | Microseconds per launch on CUDA, and how many orders an atomic counter gives | `python -m bench.cuda --output FILE` |
+| `cost-apple-m5-max.json` | Microseconds per layer on Apple silicon, also with MLX's own attention | `python -m bench.apple --output FILE` |
+| `cost-nvidia-t4.json` | The same on CUDA with PyTorch's, and how many orders an atomic counter gives | `python -m bench.cuda --output FILE` |
 | `decode-qwen3-1.7b.json` | After each token, how many generations are still identical to one rank | `python -m bench.decode MODEL PROMPTS --steps 384 --output FILE` |
 
 `MODEL` is a local copy of [Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B), whose revision

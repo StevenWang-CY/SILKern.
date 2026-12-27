@@ -7,7 +7,7 @@ computes its part of the attention sum, and the parts are added. Floating-point 
 associative, so the output depends on the number of ranks. SILKern removes that dependence for
 sparse attention. The selected tokens always form the same 32 sums, added along the same tree, and
 the number of ranks decides only where each node of the tree is computed. The kernels run on Metal
-and CUDA. They read the cache in place, so this costs no speed.
+and CUDA, and read the cache in place.
 
 ## Problem
 
@@ -25,8 +25,9 @@ order on every call. A prefix sum fixes this, and vLLM now uses one for all comm
 
 **The grouping across ranks.** *D* ranks make *D* sums, so a different *D* groups the tokens
 differently. In vLLM's own test with dense attention, reruns on the same number of ranks agree to
-the bit, while one and two ranks differ by 0.05 in mean log-probability [[3]](#references). This
-matters whenever deployments of different size must agree, such as a sampler and a trainer.
+the bit, while log-probabilities on one and two ranks differ by 0.05 on average
+[[3]](#references). This matters whenever deployments of different size must agree, such as a
+sampler and a trainer.
 
 ## Method
 
@@ -65,13 +66,14 @@ groups the slots by strand. A prefix sum over the counts of each strand gives ev
 
 **Attend** reads keys and values where they are. Gathering first moves them three times: read from
 the cache, written to a buffer, read again. A strand is summed eight tokens at a time against a
-running maximum, so nothing is read twice, and heads that share keys and values share the reads.
+running maximum, so one pass over it is enough. Heads that share keys and values share the reads
+too, two at a time on Metal and up to eight on CUDA. More would not fit in registers.
 
 **Combine** folds what the ranks sent and divides by the weight.
 
 ## Results
 
-**Identical bits.** The [conformance suite](../silkern/verify.py) covers nine geometries, with 1
+**Identical bits.** The [conformance suite](../silkern/verify.py) covers ten geometries, with 1
 to 16384 selected tokens, three data types and up to 32 ranks, each with block tables of its own.
 Every slot that holds no token is NaN, so a wrong address cannot pass. An Apple M5 Max and an
 NVIDIA T4 return the reference's bits in every case. [Separate processes](guide.md#several-ranks)
@@ -87,13 +89,20 @@ change within 384 tokens. With SILKern none does.
   <img src="../assets/fig-text.svg" width="100%" alt="Number of generations still identical to one rank, against generated tokens. SILKern stays at 64 of 64 on 2, 4 and 8 ranks. With one sum per rank the number falls steadily toward zero.">
 </picture>
 
-**Speed.** A layer, from selected positions to output, takes at most as long as localizing,
-gathering, and calling the framework's own attention.
+**Speed.** The alternative to reading in place is to gather the selected keys and values into a
+buffer and call the attention of MLX or PyTorch. The figure compares the two for one layer, from
+the selected positions to the output. Every query selects 2048 of the 32768 tokens in its cache;
+hiding the others behind a mask instead takes longer than gathering.
 
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-cost-narrow.svg">
-  <img src="../assets/fig-cost.svg" width="100%" alt="Speedup of one sparse-attention layer over gathering the keys and values first, for five shapes on an Apple M5 Max and an NVIDIA T4.">
+  <img src="../assets/fig-cost.svg" width="100%" alt="Speed of one sparse-attention layer against gathering the keys and values first, for the attention shapes of four models on an Apple M5 Max and an NVIDIA T4. SILKern is faster for three Qwen models and slower for DeepSeek-V3.2.">
 </picture>
+
+Reading in place wins where few heads share keys and values, because gathering then moves many bytes
+for each head. In DeepSeek-V3.2 all 128 heads share one set of latent vectors. One small copy serves
+them all, and the framework multiplies it by their queries in half precision, which is faster than
+SILKern's float32 sums.
 
 Microseconds per layer, gathering first → SILKern:
 
@@ -105,10 +114,10 @@ Microseconds per layer, gathering first → SILKern:
 | 8 × 512 | 171 → 53 | 231 → 95 |
 | 8 × 2048, float32 | 1219 → 181 | 1928 → 485 |
 
-These are the fastest of many evaluations, for 16 heads of 128 channels that share 8 sets of keys
-and values, in float16 unless noted. On Apple silicon they are what one more layer adds to a
-chain, because a single synchronized call mostly measures the round trip to the GPU. On CUDA they
-are one replay of a captured graph.
+The caches are in float16, and all of a cache is on one rank. The times are the fastest of many
+evaluations, and gathering is the faster of two versions. On Apple silicon they are what one more
+layer adds to a chain, because a single synchronized call mostly measures the round trip to the GPU.
+On CUDA they are one replay of a captured graph.
 
 ## Related work
 
@@ -131,6 +140,9 @@ fixing the arithmetic in the same way [[10]](#references).
   of at least 2<sup>-20</sup> in magnitude.
 - In every measurement the ranks shared one GPU. The time of a collective between GPUs is not
   included.
+- On recent NVIDIA GPUs, vLLM attends with [FlashMLA](https://github.com/deepseek-ai/FlashMLA) and
+  similar kernels, which also read a sparse selection in place. They do not run on a T4, so the
+  comparison above leaves them out.
 - The T4 is older than the GPUs Triton supports officially. Run
   [`silkern-verify`](guide.md#check-your-own-machine) on yours.
 

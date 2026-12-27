@@ -113,7 +113,7 @@ def localization(batch: int, width: int, seconds: float, ranks: int = 2) -> dict
 
 
 def layer(shape: Shape, batch: int, seconds: float) -> dict:
-    """A sparse-attention layer on one rank: SILKern against gathering and MLX's attention.
+    """A sparse-attention layer on one rank: SILKern against what MLX's own attention can do.
 
     Every query belongs to a request of its own, with ``TOKENS`` cached tokens.
     """
@@ -129,7 +129,11 @@ def layer(shape: Shape, batch: int, seconds: float) -> dict:
     tokens = mx.stack([mx.random.permutation(TOKENS, key=key)[:WIDTH] for key in keys[4:]])
     table, tokens = table.astype(mx.int32), tokens.astype(mx.int32)
     geometry = dict(block_size=BLOCK_SIZE, dcp_size=1, dcp_rank=0)
-    mx.eval(k_cache, v_cache, queries, table, tokens)
+    # The same cache with the tokens of a query side by side, as a mask over them needs it.
+    whole = [mx.contiguous(mx.unflatten(cache, 0, (-1, BLOCK_SIZE))[table]
+                           .reshape(batch, TOKENS, groups, -1).transpose(0, 2, 1, 3))
+             for cache in (k_cache, v_cache)]
+    mx.eval(k_cache, v_cache, whole, queries, table, tokens)
 
     def chosen(x: mx.array) -> mx.array:
         return tokens + (x[:, :1, 0] * 0).astype(mx.int32)  # Every layer selects anew.
@@ -138,21 +142,30 @@ def layer(shape: Shape, batch: int, seconds: float) -> dict:
         slots, counts = localize_mlx(req_ids, table, chosen(x), **geometry, strands=32)
         return combine_mlx(attend_mlx(x, k_cache, v_cache, slots, counts))
 
+    def attention(x: mx.array, at_once: int, k: mx.array, v: mx.array, **options) -> mx.array:
+        """MLX's own. Heads that share keys and values can be queries of one head, ``at_once``."""
+        q = x.reshape(batch, -1, at_once, key_dim).astype(mx.float16)
+        output = mx.fast.scaled_dot_product_attention(q, k, v, scale=key_dim**-0.5, **options)
+        return output.reshape(batch, heads, value_dim).astype(mx.float32)
+
     def gathered(x: mx.array, at_once: int) -> mx.array:
         """The fastest of five ways to gather that we tried. Every token is valid: no mask."""
         slots, _ = localize_mlx(req_ids, table, chosen(x), **geometry)
-        k, v = (mx.take(cache.reshape(size, -1), slots, axis=0)
-                .reshape(batch, WIDTH, groups, -1).transpose(0, 2, 1, 3)
-                for cache in (k_cache, v_cache))
-        q = x.reshape(batch, -1, at_once, key_dim).astype(mx.float16)
-        output = mx.fast.scaled_dot_product_attention(q, k, v, scale=key_dim**-0.5)
-        return output.reshape(batch, heads, value_dim).astype(mx.float32)
+        return attention(x, at_once, *(
+            mx.take(cache.reshape(size, -1), slots, axis=0)
+            .reshape(batch, WIDTH, groups, -1).transpose(0, 2, 1, 3) for cache in (k_cache, v_cache)))
+
+    def masked(x: mx.array) -> mx.array:
+        """Nothing is copied: every cached token is read, and a mask hides those not selected."""
+        mask = mx.zeros((batch, TOKENS), dtype=mx.bool_)
+        mask = mx.put_along_axis(mask, chosen(x), mx.array(True), axis=1)[:, None, None]
+        return attention(x, heads // groups, *whole, mask=mask)
 
     arms = {
         "silkern": silkern,
         "gather_by_head": lambda x: gathered(x, 1),
-        # Heads that share keys and values become queries of one head: one matrix product.
         "gather_by_group": lambda x: gathered(x, heads // groups),
+        "mask_by_group": masked,
     }
     want, *others = (arm(queries) for arm in arms.values())
     error = max(mx.abs(want - other).max().item() for other in others)
@@ -162,7 +175,8 @@ def layer(shape: Shape, batch: int, seconds: float) -> dict:
         """An output as the next layer's input, which has ``key_dim`` channels."""
         return 1e-3 * mx.concatenate([y, y[..., : key_dim - value_dim]], axis=-1)
 
-    return {**shape._asdict(), "batch": batch, "width": WIDTH, "dtype": "float16",
+    return {**shape._asdict(), "batch": batch, "cached": TOKENS, "width": WIDTH,
+            "dtype": "float16",
             "max_difference": error,
             "arms": measure({name: lambda x, arm=arm: following(arm(x)) for name, arm in arms.items()},
                             queries, seconds=seconds)}

@@ -223,34 +223,38 @@ def render_cost() -> None:
     subtitle = "SILKern against gathering the keys and values first"
     description = subtitle + ". " + " ".join(
         f"{heading}: " + "; ".join(
-            f"{model} with {_queries(n)}, {gathering / ours:.1f} times as fast"
+            f"{model} with {_queries(n)}, {gathering / ours:.2g} times as fast"
             for model, n, gathering, ours in rows) + "."
         for heading, rows in panels)
     doublings = [math.log2(gathering / ours) for _, rows in panels for *_, gathering, ours in rows]
     slowest, fastest = min(doublings), max(doublings)
-    value, count = 44, measure("8 queries")  # room for a bar's value, and for a row's name
+    value, count = 50, measure("8 queries")  # room for a bar's value, and for a row's name
 
     def draw(s: Figure, left: float, right: float, y: float, rows: list, names: float | None) -> float:
-        """Bars that leave the line of equal speed: to the right where SILKern is faster."""
+        """Bars on a logarithmic scale that leave the line of equal speed on the side they belong."""
         unit = (right - left - 2 * value) / (fastest - slowest)
         equal = left + value - slowest * unit
         bottom = y + 27 * len(rows) + 12 * (len(rows) // 2 - 1)
         for i, (model, n, gathering, ours) in enumerate(rows):
-            middle = y + 27 * (i + 0.5) + 12 * (i // 2)
-            end = equal + math.log2(gathering / ours) * unit
-            s.rect(min(equal, end), middle - 9, abs(end - equal), 18, "faster" if end > equal else "slower")
-            s.text(end + (8 if end > equal else -8), middle + 6, f"{gathering / ours:.1f}×",
-                   anchor="start" if end > equal else "end")
+            middle, speed = y + 27 * (i + 0.5) + 12 * (i // 2), gathering / ours
+            end = equal + math.log2(speed) * unit
+            if speed >= 1:
+                s.rect(equal, middle - 9, end - equal, 18, "faster")
+                s.text(end + 8, middle + 6, f"{speed:.1f}×")
+            else:
+                s.rect(end, middle - 9, equal - end, 18, "slower")
+                s.text(end - 8, middle + 6, f"{speed:.2f}×", anchor="end")
             if names is not None:
                 s.text(names + count, middle + 6, _queries(n), "soft", anchor="end")
                 if i % 2 == 0:
                     s.text(names - 18, middle + 6, model, anchor="end")
-        s.line([(equal, y - 4), (equal, bottom + 6)], "axis")
-        s.text(equal, bottom + 25, "same speed", "mute", anchor="middle")
+        s.line([(equal, y - 4), (equal, bottom + 28)], "axis")
+        s.text(equal - 12, bottom + 25, "slower", "mute", anchor="end")
+        s.text(equal + 12, bottom + 25, "faster", "mute")
         return bottom
 
     longest = max(measure(model) for model, *_ in panels[0][1])
-    s = Figure(WIDE, 400, title, description, CHART_CSS)
+    s = Figure(WIDE, 414, title, description, CHART_CSS)
     _heading(s, title, subtitle)
     names = 16 + longest + 18
     start = names + count + 14
@@ -261,7 +265,7 @@ def render_cost() -> None:
         draw(s, left, left + half, 122, rows, names if i == 0 else None)
     s.save("fig-cost.svg")
 
-    n = Figure(NARROW, 726, title, description, CHART_CSS)
+    n = Figure(NARROW, 758, title, description, CHART_CSS)
     _heading(n, title, subtitle)
     y = 102
     for heading, rows in panels:

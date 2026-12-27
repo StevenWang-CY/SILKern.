@@ -40,12 +40,13 @@ tokens. With SILKern none does.
   <img src="assets/fig-text.svg" width="100%" alt="Number of generations still identical to one rank, against generated tokens. SILKern stays at 64 of 64 on 2, 4 and 8 ranks. With one sum per rank the number falls steadily toward zero.">
 </picture>
 
-**It costs no speed.** The kernels read keys and values in place. A framework first copies the
-selected ones into a buffer.
+**It reads the cache in place.** MLX and PyTorch can only attend to the selected keys and values
+after copying them into a buffer. SILKern does not need the copy, which makes a layer faster for
+three of these four models. In DeepSeek-V3.2, 128 heads share one small copy, and copying wins.
 
 <picture>
   <source media="(max-width: 767px)" srcset="assets/fig-cost-narrow.svg">
-  <img src="assets/fig-cost.svg" width="100%" alt="Speedup of one sparse-attention layer over gathering the keys and values first, for five shapes on an Apple M5 Max and an NVIDIA T4.">
+  <img src="assets/fig-cost.svg" width="100%" alt="Speed of one sparse-attention layer against gathering the keys and values first, for the attention shapes of four models on an Apple M5 Max and an NVIDIA T4. SILKern is faster for three Qwen models and slower for DeepSeek-V3.2.">
 </picture>
 
 The [report](docs/report.md) explains the method, the measurements and their limits.

@@ -14,7 +14,7 @@ EVIDENCE = Path(__file__).parents[1] / "evidence"
 
 
 def layers(device: str) -> list[tuple[str, int, float, float]]:
-    """Model, queries, and microseconds of a layer: with the faster way to gather, and SILKern."""
+    """Model, queries, and microseconds of a layer: the fastest other way, and SILKern."""
     rows = json.loads((EVIDENCE / f"cost-{device}.json").read_text())["layer"]
     return [
         (row["model"], row["batch"],
