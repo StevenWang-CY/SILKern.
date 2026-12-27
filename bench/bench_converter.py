@@ -38,6 +38,8 @@ import sys
 from collections.abc import Callable
 from numbers import Integral
 
+from silkern.kernels import _import_failure, _validate_launch_config
+
 from silkern import (
     DEFAULT_TILE_SIZE,
     LocalizationError,
@@ -46,7 +48,6 @@ from silkern import (
     localize_rowwise,
     workspace_shapes,
 )
-from silkern.kernels import _import_failure, _validate_launch_config
 
 _MAX_FIXTURE_ELEMENTS = 4_194_304
 

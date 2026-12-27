@@ -21,11 +21,12 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
+from silkern.contract import MAX_ROW_WIDTH
+from silkern.mlx_verify import _load_mlx, _metadata, _positive_int
+
 from bench.bench_mlx import _measure, _summarize
 from bench.summarize_mlx import _finite_number, _integer, _reject_constant
-from silkern.contract import MAX_ROW_WIDTH
 from silkern.errors import LocalizationError
-from silkern.mlx_verify import _load_mlx, _metadata, _positive_int
 
 DEFAULT_CELLS = ((1, 128), (8, 2048))  # (batch, selection width)
 ARMS = ("mlx_compiled", "metal_compiled")

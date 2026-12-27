@@ -18,6 +18,8 @@ import argparse
 import hashlib
 import sys
 
+from silkern.kernels import _import_failure
+
 from bench.bench_converter import _case, _check_results, _validate_options
 from silkern import (
     DEFAULT_TILE_SIZE,
@@ -27,7 +29,6 @@ from silkern import (
     localize_rowwise,
     workspace_shapes,
 )
-from silkern.kernels import _import_failure
 
 
 def _digest(tensor) -> str:

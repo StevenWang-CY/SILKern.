@@ -134,8 +134,8 @@ if triton is not None:
     def _fold_lanes(x, CHUNK: tl.constexpr):
         """Sum the last axis of a ``(CHUNK, 32)`` tensor by folding it in half."""
         for level in tl.static_range(5):
-            half = 16 >> level
-            first, second = tl.split(tl.permute(tl.reshape(x, (CHUNK, 2, half)), (0, 2, 1)))
+            first, second = tl.split(
+                tl.permute(tl.reshape(x, (CHUNK, 2, 16 >> level)), (0, 2, 1)))
             x = first + second
         return tl.reshape(x, (CHUNK,))
 
@@ -154,7 +154,7 @@ if triton is not None:
         chosen = slots + row * width + start
         query = queries + (row * heads + head) * KEY_DIM
         lane, member, channel = tl.arange(0, 32), tl.arange(0, CHUNK), tl.arange(0, CHANNELS)
-        run = KEY_DIM // 32
+        RUN: tl.constexpr = KEY_DIM // 32
 
         total = tl.zeros([CHANNELS], dtype=tl.float32)
         weight = tl.zeros([], dtype=tl.float32)
@@ -164,8 +164,8 @@ if triton is not None:
             slot = tl.load(chosen + base + member, mask=inside, other=0).to(tl.int64)
             key = keys + (slot * groups + group) * KEY_DIM
             sums = tl.zeros([CHUNK, 32], dtype=tl.float32)
-            for c in tl.static_range(run):
-                at = lane * run + c
+            for c in tl.static_range(RUN):
+                at = lane * RUN + c
                 q = tl.load(query + at).to(tl.float32) * scale
                 k = tl.load(key[:, None] + at[None, :], mask=inside[:, None], other=0.0)
                 sums = tl.fma(q[None, :], k.to(tl.float32), sums)
@@ -202,10 +202,11 @@ if triton is not None:
                         mask=channel[None, :] < DIM, other=0.0)
         weight, peak = tl.load(weights + at), tl.load(peaks + at)
         for level in tl.static_range(LEVELS):
-            half = LEAVES >> (level + 1)
-            a, b = tl.split(tl.permute(tl.reshape(total, (2, half, CHANNELS)), (1, 2, 0)))
-            wa, wb = tl.split(tl.permute(tl.reshape(weight, (2, half)), (1, 0)))
-            pa, pb = tl.split(tl.permute(tl.reshape(peak, (2, half)), (1, 0)))
+            a, b = tl.split(tl.permute(
+                tl.reshape(total, (2, LEAVES >> (level + 1), CHANNELS)), (1, 2, 0)))
+            wa, wb = tl.split(tl.permute(
+                tl.reshape(weight, (2, LEAVES >> (level + 1))), (1, 0)))
+            pa, pb = tl.split(tl.permute(tl.reshape(peak, (2, LEAVES >> (level + 1))), (1, 0)))
             first = pa >= pb
             low, high = tl.where(first, pb, pa), tl.where(first, pa, pb)
             e = tl.where(low == float("-inf"), 0.0, _weight_of(low - high))

@@ -29,8 +29,9 @@ from pathlib import Path
 from typing import Any
 
 from silkern.contract import MAX_ROW_WIDTH, _validate_dcp_config, localize_reference
-from silkern.errors import LocalizationError
 from silkern.mlx_verify import _load_mlx, _metadata, _positive_int, _validate_fixture
+
+from silkern.errors import LocalizationError
 
 COMPILED_INPUT_CHECKS = ("request_ids", "block_table", "token_indices")
 

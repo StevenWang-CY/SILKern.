@@ -24,6 +24,7 @@ buffer of shape ``(batch,)`` for the reservation counters.
 from __future__ import annotations
 
 from silkern.contract import _validate_dcp_config
+
 from silkern.errors import LocalizationError
 
 try:

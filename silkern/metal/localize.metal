@@ -3,10 +3,11 @@
 //   first[strand][SIMD group] + earlier survivors of that strand in the SIMD group,
 // which depends on column order alone. No slot is ever reserved by whoever comes first.
 constexpr uint WORDS = (SEGMENTS + 1) / 2;  // two 16-bit counters per word
-const uint thread_id = thread_position_in_threadgroup.x;
 const uint row = threadgroup_position_in_grid.y;
 const uint lane = thread_index_in_simdgroup;
 const uint group = simdgroup_index_in_threadgroup;
+const uint thread_id = group * 32 + lane;
+const uint block_size = geometry[0], ranks = geometry[1], rank = geometry[2], interleave = geometry[3];
 const uint width = tokens_shape[1];
 const uint blocks = block_table_shape[1];
 const uint request = uint(req_ids[row]);  // a negative id becomes too large
@@ -20,13 +21,13 @@ for (uint i = 0; i < ITEMS; ++i) {
     const uint column = thread_id * ITEMS + i;
     const uint token = column < width ? uint(tokens[row * width + column]) : ~0u;
     if (!routed || token > INT_MAX) continue;
-    const uint period = token / INTERLEAVE / RANKS;
-    const uint local = period * INTERLEAVE + token % INTERLEAVE;
-    const uint block = local / BLOCK_SIZE;
-    if ((token / INTERLEAVE) % RANKS != RANK || block >= blocks) continue;
+    const uint period = token / interleave / ranks;
+    const uint local = period * interleave + token % interleave;
+    const uint block = local / block_size;
+    if ((token / interleave) % ranks != rank || block >= blocks) continue;
     const int physical = block_table[request * blocks + block];
     if (physical < 0) continue;
-    slot[i] = physical * BLOCK_SIZE + local % BLOCK_SIZE;
+    slot[i] = physical * int(block_size) + int(local % block_size);
     segment[i] = period % SEGMENTS;
     before[segment[i] / 2] += 1u << (16 * (segment[i] % 2));
 }

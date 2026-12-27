@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 _MAX_SHARED = 8
 
 _SIGNATURES = {
-    "localize": (["req_ids", "block_table", "tokens"], ["slots", "counts"]),
+    "localize": (["req_ids", "block_table", "tokens", "geometry"], ["slots", "counts"]),
     "attend": (
         ["queries", "keys", "values", "slots", "counts", "scale"],
         ["out_values", "out_weight", "out_peak"],
@@ -164,12 +164,11 @@ def localize_mlx(
     target, metal = _stream(mx, stream)
     if metal:
         slots, counts = _kernel("localize")(
-            inputs=[req_ids, block_table, tokens],
-            template=[
-                ("ITEMS", math.ceil(width / 256)), ("BLOCK_SIZE", geometry.block_size),
-                ("RANKS", geometry.dcp_size), ("RANK", geometry.dcp_rank),
-                ("INTERLEAVE", geometry.dcp_interleave), ("SEGMENTS", geometry.segments),
-            ],
+            # The split is data, not code: no rank or degree compiles a kernel of its own.
+            inputs=[req_ids, block_table, tokens, mx.array([
+                geometry.block_size, geometry.dcp_size, geometry.dcp_rank, geometry.dcp_interleave,
+            ])],
+            template=[("ITEMS", math.ceil(width / 256)), ("SEGMENTS", geometry.segments)],
             grid=(256, batch, 1), threadgroup=(256, 1, 1),
             output_shapes=[(batch, width), (batch, geometry.segments)],
             output_dtypes=[mx.int32, mx.int32], stream=target,
@@ -202,7 +201,8 @@ def attend_mlx(
     ``queries`` is ``(batch, heads, key_dim)``. ``keys`` and ``values`` are this
     rank's cache, ``(slots, groups, dim)``, in float16, bfloat16 or float32; heads
     are assigned to groups in order. Both dimensions must be multiples of 32.
-    ``slots`` and ``counts`` come from :func:`localize_mlx`.
+    ``slots`` and ``counts`` come from :func:`localize_mlx`. Pass the whole cache: MLX
+    copies a slice of it whose rows are not contiguous before any kernel can read it.
 
     ``parts`` is how many subtrees to leave for :func:`combine_mlx`. It decides how
     many GPU cores share one head and never changes a result.
@@ -232,11 +232,8 @@ def attend_mlx(
     return Partial(*_kernel("attend")(
         inputs=[queries, keys, values, slots, counts,
                 mx.array(key_dim**-0.5 if scale is None else scale, dtype=mx.float32)],
-        template=[
-            ("HEADS", heads), ("GROUPS", groups), ("SHARED", shared),
-            ("KEY_DIM", key_dim), ("VALUE_DIM", value_dim), ("SEGMENTS", segments),
-            ("PARTS", parts), ("MEETINGS", max(1, strands // 2)),
-        ],
+        template=[("SHARED", shared), ("KEY_DIM", key_dim), ("VALUE_DIM", value_dim),
+                  ("MEETINGS", max(1, strands // 2))],
         grid=(32 * strands * parts, heads // shared, batch), threadgroup=(32 * strands, 1, 1),
         output_shapes=[(parts, batch, heads, value_dim), (parts, batch, heads), (parts, batch, heads)],
         output_dtypes=[mx.float32] * 3, stream=_require_metal(mx, stream),
