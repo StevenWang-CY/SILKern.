@@ -40,9 +40,9 @@ tokens. With SILKern none does.
   <img src="assets/fig-text.svg" width="100%" alt="Number of generations still identical to one rank, against generated tokens. SILKern stays at 64 of 64 on 2, 4 and 8 ranks. With one sum per rank the number falls steadily toward zero.">
 </picture>
 
-**It reads the cache in place.** MLX and PyTorch can only attend to the selected keys and values
-after copying them into a buffer. SILKern does not need the copy, which makes a layer faster for
-three of these four models. In DeepSeek-V3.2, 128 heads share one small copy, and copying wins.
+**It reads the cache in place.** In MLX or PyTorch, the selected keys and values are usually copied
+into a buffer first. SILKern does not need the copy, which makes a layer faster for three of these
+four models. In DeepSeek-V3.2, 128 heads share one small copy, and copying wins.
 
 <picture>
   <source media="(max-width: 767px)" srcset="assets/fig-cost-narrow.svg">

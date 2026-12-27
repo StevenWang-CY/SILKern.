@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -75,16 +74,18 @@ def test_ranks_in_separate_processes_print_one_digest(tmp_path, ranks) -> None:
     program.write_text(next(
         text for _, text in FENCE.findall((ROOT / "docs" / "guide.md").read_text())
         if "mx.distributed" in text))
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    launcher = Path(sys.executable).with_name("mlx.launch")
-    alone, together = (
-        subprocess.run([*launch, sys.executable, program], check=True, capture_output=True,
-                       text=True, timeout=120, env={**os.environ, "PYTHONPATH": str(ROOT)},
-                       ).stdout.split()
-        for launch in ([], [launcher, "-n", str(ranks), "-p", str(port)])
-    )
+    # The launcher counts up from this port, one for each rank. The system hands out none of
+    # these by itself, so they are free unless this test runs elsewhere at the same time.
+    port = 20000 + 16 * (os.getpid() % 700) + ranks
+
+    def digests(*launch) -> list[str]:
+        run = subprocess.run([*launch, sys.executable, program], capture_output=True, text=True,
+                             timeout=120, env={**os.environ, "PYTHONPATH": str(ROOT)})
+        assert run.returncode == 0 and run.stdout, run.stderr
+        return run.stdout.split()
+
+    alone = digests()
+    together = digests(Path(sys.executable).with_name("mlx.launch"), "-n", str(ranks), "-p", str(port))
     assert len(alone) == 1 and together == alone * ranks
 
 
