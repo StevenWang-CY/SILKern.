@@ -1,12 +1,13 @@
 cff-version: 1.2.0
 message: If you use SILKern in academic work, please cite this release.
-title: "SILKern: sparse attention with the same bits on any number of ranks"
+title: "SILKern: sparse attention with the same bits, however many GPUs share the KV cache"
 abstract: >-
   Decode context parallelism splits a KV cache across ranks, and the rounding of the attention sum
-  then depends on how many there are. SILKern reduces the selected tokens of sparse attention in 32
-  strands that never span two ranks and folds them along one fixed tree, so the output has the same
-  bits at every degree. Its kernels run on Apple silicon (Metal) and CUDA (Triton), read keys and
-  values in place, and are checked bit for bit against a reference written in plain Python.
+  then depends on how many there are. SILKern divides the selected tokens of sparse attention into
+  32 strands that never span two ranks and adds their sums along one fixed tree, so the output has
+  the same bits on any number of ranks up to 32 that is a power of two. Its kernels run on Apple
+  silicon (Metal) and CUDA (Triton), read keys and values in place, and are checked bit for bit
+  against a reference written in plain Python.
 type: software
 version: "3.0.0"
 date-released: "2026-12-27"

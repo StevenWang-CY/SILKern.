@@ -32,9 +32,9 @@ def attention(ranks):
 assert attention(1) == attention(2) == attention(4) == attention(8)
 ```
 
-**Choose `strands` once**, at least as large as the largest number of ranks you will ever use,
-and keep it everywhere the results must agree: samplers, trainers, tests. 32 is a good
-default. More strands also mean more parallel work on one GPU.
+**Choose `strands` once**, at least as large as the largest number of ranks you will ever use, and
+keep it everywhere the results must agree: samplers, trainers, tests. 32 is a good choice. More
+strands also mean more parallel work on one GPU.
 
 Call `localize` without `strands` if you only need slots for another attention kernel.
 
@@ -59,7 +59,7 @@ if mx.metal.is_available():
         mx.array([0, 0]), mx.arange(8)[None], tokens,
         block_size=64, dcp_size=1, dcp_rank=0, strands=32,
     )
-    output = combine_mlx([attend_mlx(queries, keys, values, slots, counts)])
+    output = combine_mlx(attend_mlx(queries, keys, values, slots, counts))
     assert output.shape == (2, 8, 64)
 ```
 
@@ -112,7 +112,7 @@ def step():
     localize_cuda(req_ids, block_table, tokens, block_size=64, dcp_size=1, dcp_rank=0,
                   strands=strands, out=chosen)
     attend_cuda(queries, keys, values, *chosen, out=partial)
-    combine_cuda([partial], out=output)
+    combine_cuda(partial, out=output)
 
 
 step()  # Compile the kernels before capture, with the buffers the graph will use.
@@ -128,7 +128,7 @@ graph.replay()
 - Keep Python's garbage collector off during capture. If it frees any loaded Triton kernel,
   the graph becomes invalid.
 - Tensors must be contiguous and int32 or floating point as in the [contract](contract.md).
-- Rows wider than 4096 are localized tile by tile. Pass `workspace=`, sized by
+- Rows wider than 4096 are localized in tiles. Pass `workspace=`, sized by
   `silkern.cuda.workspace_shape`, to keep that free of allocation too.
 
 ## Several ranks
@@ -138,16 +138,17 @@ per rank has to reach whoever combines them:
 
 ```text
 slots, counts = localize(..., dcp_size=ranks, dcp_rank=rank, strands=32)
-mine   = fold(attend(queries, keys, values, slots, counts))   # one part
-theirs = all_gather(mine)                                     # ranks first, in rank order
-output = combine([theirs])
+mine   = fold(attend(queries, keys, values, slots, counts))  # one partial result
+every  = all_gather(mine)                                    # ranks first, in rank order
+output = combine(every)
 ```
 
-A gather that puts ranks on the first axis is already in the order `combine` expects, so the
-gathered buffer is passed as one partial. Keep it in float32: rounding it to a shorter type on the
-wire would make the result depend on the number of ranks again.
+Fold before gathering: `combine` then finds one part per rank on the first axis, in rank order, and
+takes the gathered buffer as it is. Parts that were not folded would arrive in another order and
+give other bits. Keep the buffer in float32, because rounding it to a shorter type on the wire would
+make the result depend on the number of ranks again.
 
-The strands keep the selector's order, so that order has to be the same at every degree. If a
+The strands keep the selector's order, so it has to be the same on any number of ranks. If a
 distributed selector merges its candidates differently, sort each row before localizing it.
 
 [`bench/decode.py`](../bench/decode.py) runs a real model this way, all ranks on one GPU.
@@ -157,9 +158,9 @@ distributed selector merges its candidates differently, sort each row before loc
 `localize` without `strands` returns what vLLM's `triton_filter_and_convert_dcp_index` returns
 with `return_valid_counts=True`: the same slots, in the same order, for rows up to 4096 wide.
 vLLM has localized such rows with one program each since
-[#50365](https://github.com/vllm-project/vllm/pull/50365); wider rows there still reserve space
-with an atomic, whose order changes from run to run. vLLM then merges one partial per rank,
-which is the step SILKern replaces.
+[#50365](https://github.com/vllm-project/vllm/pull/50365), and so it does wider ones whose width is a
+power of two. Other wide rows still reserve space with an atomic, whose order changes from run to
+run. vLLM then adds one partial result per rank, which is the step SILKern replaces.
 
 ## Check your own machine
 
@@ -168,7 +169,7 @@ silkern-verify-mlx --require-device   # Apple silicon
 silkern-verify --require-device       # NVIDIA
 ```
 
-Both compare every backend with the Python reference, bit for bit, on nine geometries at up to 32
+Each compares its backend with the Python reference, bit for bit, on nine geometries at up to 32
 ranks. Exit status 0 means every cell passed, 1 that one failed, and 3 that `--require-device`
 found no backend.
 
@@ -177,7 +178,7 @@ found no backend.
 | Message | Cause |
 |---|---|
 | `strands must be a power of two divisible by dcp_size` | 3 ranks cannot share 32 strands; localize without `strands` |
-| `key_dim and value_dim of 32` | Dimensions are cut into 32 equal runs; pad smaller heads with zeros |
+| `key_dim and value_dim of 32` | Dimensions are cut into 32 equal runs; pad smaller heads with zeros and pass their own `scale` |
 | `attention needs a Metal GPU stream` | The call resolved to a CPU stream; pass `stream=mx.gpu` |
 | `must be contiguous and resolved` | Call `.contiguous()` or `.resolve_neg()` before binding a CUDA tensor |
 | `Triton is unavailable; ...` | The message ends with the import error of your installation |

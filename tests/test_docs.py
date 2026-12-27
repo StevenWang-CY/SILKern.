@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import re
 from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
-from render_tables import quotes  # tools/ is on pytest's path
+from render_tables import layer_table  # tools/ is on pytest's path
+
+from silkern.verify import cuda_unavailable
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCUMENTS = sorted([*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md"), *(
@@ -41,40 +42,31 @@ def test_relative_links_and_anchors_resolve(document) -> None:
     assert not broken
 
 
-def _cuda() -> bool:
-    if importlib.util.find_spec("torch") is None or importlib.util.find_spec("triton") is None:
-        return False
-    import torch
+def _examples():
+    for document in DOCUMENTS:
+        blocks = [text for language, text in FENCE.findall(document.read_text()) if language == "python"]
+        for number, block in enumerate(blocks, 1):
+            needs = {"import mlx": pytest.mark.mlx, "import torch": pytest.mark.gpu}
+            yield pytest.param(block, id=f"{document.name}-{number}",
+                               marks=[mark for text, mark in needs.items() if text in block])
 
-    return torch.cuda.is_available()
 
-
-@each_document
-def test_python_examples_run(document) -> None:
-    """In order and in one namespace, as a reader would paste them."""
-    namespace: dict = {}
-    ran = 0
-    for language, block in FENCE.findall(document.read_text()):
-        if language != "python":
-            continue
-        if "import mlx" in block and importlib.util.find_spec("mlx") is None:
-            continue
-        if "import torch" in block and not _cuda():
-            continue
-        exec(compile(block, str(document), "exec"), namespace)
-        ran += 1
-    if not ran:
-        pytest.skip("no example here runs on this machine")
+@pytest.mark.parametrize("example", list(_examples()))
+def test_python_examples_run(example) -> None:
+    """Each on its own, as a reader would paste it."""
+    if "import mlx" in example:
+        pytest.importorskip("mlx.core")
+    if "import torch" in example and (reason := cuda_unavailable()):
+        pytest.skip(reason)
+    exec(compile(example, "example", "exec"), {})
 
 
 def test_the_report_quotes_the_records() -> None:
-    report = " ".join((ROOT / "docs" / "report.md").read_text().split())
-    for quote in quotes():
-        assert " ".join(quote.split()) in report, f"tools/render_tables.py prints:\n{quote}"
+    assert layer_table() in (ROOT / "docs" / "report.md").read_text(), layer_table()
     record = json.loads((ROOT / "evidence" / "decode-qwen3-1.7b.json").read_text())
     for name, arm in record["arms"].items():
         same = arm["identical_after_step"]
         if name.startswith("strands") or name == "per-rank/1":
-            assert set(same) == {record["requests"]}  # "With strands none does."
+            assert set(same) == {record["requests"]}  # "With SILKern none does."
         else:
-            assert same[383] <= record["requests"] / 10  # "Nine of ten answers change."
+            assert same[383] <= record["requests"] / 10  # "Nine of ten generations change."

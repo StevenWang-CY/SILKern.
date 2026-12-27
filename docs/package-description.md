@@ -1,11 +1,11 @@
 # SILKern
 
-Sparse-attention kernels with bit-identical output at every degree of context parallelism, for
-Apple silicon and CUDA.
+Sparse-attention kernels with bit-identical output, however many GPUs share the KV cache. For Apple
+silicon and CUDA.
 
-When a KV cache is split across ranks, attention is reduced in as many pieces as there are ranks,
-and its output bits depend on that number. SILKern divides the selected tokens into 32 strands
-that never span two ranks, and always folds them along the same tree.
+When a KV cache is split across ranks, attention is added up in as many parts as there are ranks,
+and its last bits depend on that number. SILKern divides the selected tokens into 32 strands that
+never span two ranks, and always adds their sums along the same tree.
 
 ```bash
 python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.0.0/silkern-3.0.0-py3-none-any.whl"

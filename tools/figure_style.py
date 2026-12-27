@@ -33,19 +33,19 @@ TITLE, LABEL = 21, 18
 
 LIGHT = {
     "ink": "#1f2328", "soft": "#3d444d", "mute": "#656d76", "paper": "#ffffff",
-    "edge": "#27334a", "flow": "#a7bbd3", "frame": "#6e7781", "ground": "#f3f5f7",
+    "edge": "#27334a", "flow": "#7a97bd", "frame": "#6e7781", "ground": "#f3f5f7",
     "rule": "#d0d7de", "grid": "#e8ebef",
     "blue": "#2563b0", "blue-w": "#c0d6f2", "orange": "#bd5521", "orange-w": "#f7d2bb",
     "green": "#257a58", "green-w": "#c9e8da", "violet": "#6e52a3", "violet-w": "#d3c8ea",
-    "ours": "#3a7bd5", "gray-1": "#b1b9c3", "gray-2": "#7b848f", "gray-3": "#30363d",
+    "ours": "#3a7bd5", "usual": "#7b848f", "changed": "#cf222e",
 }
 DARK = {
     "ink": "#e6edf3", "soft": "#c9d1d9", "mute": "#9198a1", "paper": "#0d1117",
-    "edge": "#c9d1d9", "flow": "#506b8c", "frame": "#7d8590", "ground": "#151a21",
+    "edge": "#c9d1d9", "flow": "#5d7ca3", "frame": "#7d8590", "ground": "#151a21",
     "rule": "#3d444d", "grid": "#262c34",
     "blue": "#6fa8ee", "blue-w": "#203d5f", "orange": "#ef9a63", "orange-w": "#65371a",
     "green": "#5ec49a", "green-w": "#2d5341", "violet": "#b49ce6", "violet-w": "#392a55",
-    "ours": "#5b9bf0", "gray-1": "#535c67", "gray-2": "#8b949e", "gray-3": "#d0d7de",
+    "ours": "#5b9bf0", "usual": "#8b949e", "changed": "#ff7b72",
 }
 
 

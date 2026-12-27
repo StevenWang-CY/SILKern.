@@ -3,7 +3,7 @@
 ## 3.0.0 — 2026-12-27
 
 SILKern now computes the attention, not only the addresses. Its output has the same bits on 1, 2, 4,
-8, 16 or 32 ranks, on Metal and on CUDA. The [report](docs/report.md) explains how.
+8, 16 and 32 ranks, on Metal and on CUDA. The [report](docs/report.md) explains how.
 
 ### Added
 
@@ -12,7 +12,8 @@ SILKern now computes the attention, not only the addresses. Its output has the s
 - `strands=` for `localize`, which groups the slots of a row by strand.
 - A reference with exact float32 arithmetic. Backends must match it bit for bit.
 - `out=` buffers for every CUDA function, so all three steps fit in one CUDA graph.
-- `bench/decode.py`, which decodes with a real model at several degrees and compares the text.
+- `bench/decode.py`, which decodes with a real model on several numbers of ranks and compares the
+  text.
 
 ### Changed
 
@@ -23,7 +24,7 @@ SILKern now computes the attention, not only the addresses. Its output has the s
 - A token whose block has a negative entry, or whose request is outside the table, is dropped on
   every backend.
 - `LocalizationError` is now `SilkernError`, and `rows` in `localize_reference` is now `tokens`.
-- Metal kernels no longer compile again for another rank, degree or table size.
+- Metal kernels no longer compile again for another rank or table size.
 
 ### Removed
 

@@ -12,7 +12,7 @@ reference's integers and the reference's 32 bits per value.
 |---|---|---|
 | `req_ids` | `(batch,)` | Row of the block table each selection uses |
 | `block_table` | `(requests, blocks)` | Local block to physical block, for this rank's cache |
-| `tokens` | `(batch, width)` | Selected global token positions, in the selector's order |
+| `tokens` | `(batch, width)` | Selected global token positions, in the selector's order; `width` is at most 16384 |
 | `block_size` | | Tokens per block |
 | `dcp_size`, `dcp_rank` | | Number of ranks, and this one |
 | `dcp_interleave` | default 1 | Consecutive tokens a rank owns; divides `block_size` |
@@ -28,7 +28,8 @@ slot   = block_table[request][local // block_size] * block_size + local % block_
 
 It is dropped when `t` is negative, when `(t // dcp_interleave) % dcp_size` is another
 rank, when the request is outside the table, or when the block is beyond the table or its
-entry is negative. Dropping is never an error, and the counts show it.
+entry is negative. Dropping is never an error, and the counts show it. Nothing checks an entry
+against the size of the cache: one past its end leads attention to read out of bounds.
 
 `slots` has the shape of `tokens`: survivors first, then `-1`. Without `strands` they keep
 the selector's order, and `counts` is `(batch,)`. With `strands` they form
@@ -46,8 +47,8 @@ Each head reduces each strand on its own, over the segment's slots in order:
 
 1. **Logits.** The query is multiplied by `scale`. The channels are cut into 32 equal runs;
    each run is summed with fma from left to right; the 32 sums fold in half.
-2. **Chunks of eight tokens.** `peak` becomes the largest logit so far. The running values
-   are multiplied by `exp(old peak - peak)`, then every token adds `fma(w, v, values)` with
+2. **Chunks of eight tokens.** `peak` becomes the largest logit so far. The running values are
+   multiplied by `rescale = exp(old peak - peak)`, then every token adds `fma(w, v, values)` with
    `w = exp(logit - peak)`. The eight weights are added from left to right, and
    `weight = fma(weight, rescale, their sum)`.
 
@@ -69,26 +70,29 @@ changes the size of a message and nothing else.
 
 ## Arithmetic
 
-Every operation is a float32 add, multiply, fma or divide, rounded to nearest. A product is
-never an operand of a separate addition, so a compiler that fuses the two has nothing to
-change. `exp` is a degree-6 polynomial built from fma, within 0.84 units in the last place;
-it is exactly 1 at 0 and exactly 0 from -64 down. The constants are in
-[`silkern/float32.py`](../silkern/float32.py).
+Every operation is a float32 add, multiply, fma or divide, rounded to nearest. No product feeds a
+separate addition, so a compiler has nothing to fuse. `exp` is a degree-6 polynomial built from
+fma, within 0.89 units in the last place; it is exactly 1 at 0 and exactly 0 from -40 down. The
+constants are in [`silkern/float32.py`](../silkern/float32.py).
+
+Apple GPUs flush subnormal numbers to zero and NVIDIA GPUs keep them, so no result may be one. A
+running value below 2<sup>-100</sup> in magnitude therefore becomes zero whenever it was rescaled, after each
+merge, and before the final division.
 
 ## What is guaranteed
 
 With `strands`, `dcp_interleave`, the queries, the selection and the cached values held fixed,
 the output has the same bits
 
-- at every `dcp_size` that divides `strands`,
+- for every `dcp_size` that divides `strands`,
 - for a row alone or in any batch, on every run, and for any number of parts,
 - on every backend that passes conformance on its device.
 
-**Conditions.** The selection must be the same row, in the same order, at every degree; if a
+**Conditions.** The selection must be the same, in the same order, on any number of ranks; if a
 selector orders it differently, sort each row first. Values must be finite; a NaN in a selected
-token reaches the output. Devices differ in how they treat results below 2^-126, so equality
-between backends assumes that nonzero queries, keys and values stay above about 1e-10. Slots
-must fit int32.
+token reaches the output. Slots must fit int32. Equality between Apple and other devices also
+needs nonzero queries, keys and values of at least 2<sup>-20</sup> in magnitude, about 1e-6: from there no
+result can be subnormal.
 
 **Not covered.** Another value of `strands` or `dcp_interleave` is another reduction with
 other bits, and so is another library's attention kernel. The rest of the model is the

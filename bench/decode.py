@@ -5,7 +5,7 @@ over 1, 2, 4 and 8 ranks. All ranks run on this GPU, one after another, each wit
 own block table and physical blocks; everything outside attention is shared, so the
 reduction across ranks is the only thing that changes. Two reductions are compared:
 
-``strands``   32 strands folded in half, whatever the degree
+``strands``   32 strands folded in half, on any number of ranks
 ``per-rank``  one partial result per rank, the usual practice
 
     python -m bench.decode MODEL_DIR PROMPTS.jsonl --output decode.json
@@ -131,7 +131,7 @@ def decode(model: Qwen3, prefilled: list, *, ranks: int, strands: int | None, st
     row, token = (np.concatenate(x) for x in zip(
         *((np.full(n, i), np.arange(n)) for i, n in enumerate(lengths)), strict=True))
     where, dim, groups = split.slot(row, token), model.dim, model.groups
-    physical, logical = [], []  # The selector scores one logical copy, the same at every degree.
+    physical, logical = [], []  # The selector scores one logical copy, the same for any number of ranks.
     for i in range(model.layers):
         k, v = (mx.concatenate([cache[i][j] for cache, _ in prefilled]) for j in (0, 1))
         store = [mx.full((split.slots, groups, dim), mx.nan, dtype=k.dtype) for _ in "kv"]
