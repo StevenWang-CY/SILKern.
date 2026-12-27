@@ -2,9 +2,9 @@
 
 [README](../README.md) · [Report](report.md) · [Guide](guide.md) · [Evidence](../evidence/README.md)
 
-[`silkern/reference.py`](../silkern/reference.py) defines every result in plain Python. This
-page states the same rules in words. A backend conforms when it returns the oracle's
-integers and the oracle's 32 bits per value.
+The reference, [`silkern/reference.py`](../silkern/reference.py), defines every result in plain
+Python. This page states the same rules in words. A backend conforms when it returns the
+reference's integers and the reference's 32 bits per value.
 
 ## Localize
 

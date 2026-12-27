@@ -1,0 +1,219 @@
+{
+ "silkern": "3.0.0",
+ "device": "Apple M5 Max",
+ "mlx": "0.33.0",
+ "platform": "macOS-26.6-arm64-arm-64bit",
+ "localization": [
+  {
+   "batch": 1,
+   "width": 512,
+   "ranks": 2,
+   "arms": {
+    "silkern": {
+     "us": 20.89971530949697,
+     "median_us": 20.90689304168336
+    },
+    "silkern_32_strands": {
+     "us": 22.247404558584094,
+     "median_us": 22.543616069015115
+    },
+    "mlx_operations": {
+     "us": 63.85415326803923,
+     "median_us": 65.56574589922093
+    }
+   }
+  },
+  {
+   "batch": 1,
+   "width": 2048,
+   "ranks": 2,
+   "arms": {
+    "silkern": {
+     "us": 32.97133662272245,
+     "median_us": 33.71745333424769
+    },
+    "silkern_32_strands": {
+     "us": 40.84377724211663,
+     "median_us": 42.51692371326499
+    },
+    "mlx_operations": {
+     "us": 67.58856034139171,
+     "median_us": 68.73048550914973
+    }
+   }
+  },
+  {
+   "batch": 32,
+   "width": 512,
+   "ranks": 2,
+   "arms": {
+    "silkern": {
+     "us": 21.653679141309112,
+     "median_us": 22.787768102716655
+    },
+    "silkern_32_strands": {
+     "us": 23.273430997505784,
+     "median_us": 24.617173039587215
+    },
+    "mlx_operations": {
+     "us": 74.1354378988035,
+     "median_us": 76.84308366151527
+    }
+   }
+  },
+  {
+   "batch": 32,
+   "width": 2048,
+   "ranks": 2,
+   "arms": {
+    "silkern": {
+     "us": 18.471342627890408,
+     "median_us": 21.135423594387248
+    },
+    "silkern_32_strands": {
+     "us": 22.812499082647264,
+     "median_us": 25.128265406237915
+    },
+    "mlx_operations": {
+     "us": 45.72918260237202,
+     "median_us": 60.04165697959252
+    }
+   }
+  },
+  {
+   "batch": 256,
+   "width": 512,
+   "ranks": 2,
+   "arms": {
+    "silkern": {
+     "us": 18.39455944718793,
+     "median_us": 22.29098026873544
+    },
+    "silkern_32_strands": {
+     "us": 20.113278878852725,
+     "median_us": 24.992154067149386
+    },
+    "mlx_operations": {
+     "us": 54.03778050094843,
+     "median_us": 63.88739348039962
+    }
+   }
+  },
+  {
+   "batch": 256,
+   "width": 2048,
+   "ranks": 2,
+   "arms": {
+    "silkern": {
+     "us": 23.431028239428997,
+     "median_us": 24.08009095233865
+    },
+    "silkern_32_strands": {
+     "us": 25.950495910365134,
+     "median_us": 27.487611077958718
+    },
+    "mlx_operations": {
+     "us": 79.2604114394635,
+     "median_us": 80.73566277744249
+    }
+   }
+  }
+ ],
+ "layer": [
+  {
+   "batch": 1,
+   "heads": 16,
+   "groups": 8,
+   "dim": 128,
+   "width": 2048,
+   "dtype": "float16",
+   "max_difference": 0.00010214745998382568,
+   "arms": {
+    "silkern": {
+     "us": 52.71615373203531,
+     "median_us": 54.87109592650086
+    },
+    "gather_sdpa": {
+     "us": 53.91796003095806,
+     "median_us": 56.70246900990605
+    }
+   }
+  },
+  {
+   "batch": 8,
+   "heads": 16,
+   "groups": 8,
+   "dim": 128,
+   "width": 2048,
+   "dtype": "float16",
+   "max_difference": 5.463510751724243e-05,
+   "arms": {
+    "silkern": {
+     "us": 119.02081314474344,
+     "median_us": 251.65037732222117
+    },
+    "gather_sdpa": {
+     "us": 623.7539128051139,
+     "median_us": 926.8802059523296
+    }
+   }
+  },
+  {
+   "batch": 32,
+   "heads": 16,
+   "groups": 8,
+   "dim": 128,
+   "width": 2048,
+   "dtype": "float16",
+   "max_difference": 8.237361907958984e-05,
+   "arms": {
+    "silkern": {
+     "us": 528.6236919346265,
+     "median_us": 676.2167940905783
+    },
+    "gather_sdpa": {
+     "us": 2624.0403385600075,
+     "median_us": 3295.1217726804316
+    }
+   }
+  },
+  {
+   "batch": 8,
+   "heads": 16,
+   "groups": 8,
+   "dim": 128,
+   "width": 512,
+   "dtype": "float16",
+   "max_difference": 0.00010994076728820801,
+   "arms": {
+    "silkern": {
+     "us": 52.559909818228334,
+     "median_us": 93.06380889029242
+    },
+    "gather_sdpa": {
+     "us": 170.8281270111911,
+     "median_us": 206.08854538295418
+    }
+   }
+  },
+  {
+   "batch": 8,
+   "heads": 16,
+   "groups": 8,
+   "dim": 128,
+   "width": 2048,
+   "dtype": "float32",
+   "max_difference": 4.6566128730773926e-08,
+   "arms": {
+    "silkern": {
+     "us": 180.8580636861734,
+     "median_us": 261.57097090617754
+    },
+    "gather_sdpa": {
+     "us": 1219.3163711344823,
+     "median_us": 1275.1152316923253
+    }
+   }
+  }
+ ]
+}

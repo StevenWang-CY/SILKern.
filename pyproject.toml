@@ -31,7 +31,7 @@ dependencies = []  # The reference is plain Python; each GPU stack is an extra.
 
 [project.optional-dependencies]
 gpu = ["torch>=2.14", "triton>=3.8,<4"]
-mlx = ["mlx>=0.32.3,!=0.32.4,<0.34; sys_platform == 'darwin' and platform_machine == 'arm64'"]
+mlx = ["mlx>=0.32.5,<0.34; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 dev = ["pytest>=8.0", "ruff>=0.6", "build>=1.2", "fonttools>=4.47"]
 
 [project.urls]

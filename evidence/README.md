@@ -11,8 +11,9 @@ it was made with, and the figures and tables are drawn from these files.
 | `cost-nvidia-t4.json` | Time per launch on CUDA, and the orders an atomic counter gives | `python -m bench.cuda --output FILE` |
 | `decode-qwen3-1.7b.json` | After each token, how many generations are still identical to one rank | `python -m bench.decode MODEL PROMPTS --steps 384 --output FILE` |
 
-`MODEL` is a local copy of [Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) and `PROMPTS`
-the first 64 problems of [MATH-500](https://huggingface.co/datasets/HuggingFaceH4/MATH-500).
+`MODEL` is a local copy of [Qwen/Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B), whose revision
+the record names, and `PROMPTS` is `test.jsonl` of
+[MATH-500](https://huggingface.co/datasets/HuggingFaceH4/MATH-500), of which the first 64 are used.
 
 ```bash
 (cd evidence && shasum -a 256 -c SHA256SUMS)

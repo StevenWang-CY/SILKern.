@@ -43,14 +43,14 @@ the same way [[4]](#references).
   <img src="../assets/fig-fold.svg" width="100%" alt="Sixteen selected tokens reduced on one, two and four ranks. With one partial result per rank, the tree and the last digits of the output change with the number of ranks. With four strands folded in half, both stay the same.">
 </picture>
 
-<p align="center"><em>One reduction on 1, 2 and 4 ranks. Cells are selected tokens, dots are partial results, and wide lines cross between ranks.</em></p>
+<p align="center"><em>One reduction on 1, 2 and 4 ranks. Boxes are ranks, cells are selected tokens, dots are partial results, and wide lines cross between ranks.</em></p>
 
 **Arithmetic.** The same tree gives the same bits only if every node computes the same function
 on every device. All arithmetic is float32 add, multiply, fused multiply-add and divide, rounded
 to nearest. No product is an operand of a separate addition, so a compiler that fuses the two
 finds nothing to change. The exponential is a polynomial of fused multiply-adds, because library
-versions differ between devices. A plain Python [oracle](../silkern/reference.py) defines every
-operation, and a backend is correct when it returns the oracle's bits.
+versions differ between devices. A [reference](../silkern/reference.py) in plain Python defines
+every operation, and a backend is correct when it returns the same bits.
 
 **Communication.** A rank sends *d* + 2 values per head, as many as without strands. They are
 float32, twice the size of a bfloat16 partial result, because rounding them on the wire would
@@ -76,12 +76,12 @@ lane.
 **Identical bits.** The [conformance suite](../silkern/verify.py) covers nine geometries with
 rows of 1 to 16384 tokens, three data types, and every degree from 1 to 32, each with block
 tables of its own. Every slot that holds no token is NaN, so a wrong address cannot pass. An
-Apple M5 Max and an NVIDIA T4 return the oracle's bits in every case.
+Apple M5 Max and an NVIDIA T4 return the reference's bits in every case.
 
 **Generated text.** Qwen3-1.7B answers 64 problems from MATH-500 greedily, each layer attending
 to the 128 tokens with the largest logits. The runs share everything outside attention, so the
-reduction is their only difference. With one partial result per rank, half of the answers have
-changed by token 128. With strands none ever does.
+reduction is their only difference. With one partial result per rank, nine of ten answers change
+within 384 tokens. With strands none does.
 
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-text-narrow.svg">
@@ -96,16 +96,20 @@ gathering, and calling the framework's own attention.
   <img src="../assets/fig-cost.svg" width="100%" alt="Speedup of one selected-attention layer over gathering the keys and values first, for five shapes on an Apple M5 Max and an NVIDIA T4.">
 </picture>
 
-LAYER_TABLE
+| Queries × tokens | M5 Max, gather first | M5 Max, SILKern | T4, gather first | T4, SILKern |
+|---|---:|---:|---:|---:|
+| 1 × 2048 | 54 | 53 | 217 | 101 |
+| 8 × 2048 | 624 | 119 | 859 | 607 |
+| 32 × 2048 | 2624 | 529 | 3426 | 2239 |
+| 8 × 512 | 171 | 53 | 236 | 183 |
+| 8 × 2048, float32 | 1219 | 181 | 1915 | 710 |
 
 Microseconds per layer: medians for 16 heads in 8 groups of 128 channels, float16 unless noted.
 On Apple silicon this is what one more layer adds to a chain, because a single synchronized call
 mostly measures the round trip to the GPU. On CUDA it is one replay of a captured graph.
 
-Localization is a small part of it. Dividing a row into 32 strands costs a few microseconds more
-than one segment:
-
-LOCALIZE_TABLE
+Localization is a small part of it. Dividing each row into 32 strands instead of one segment adds
+1 to 8 µs on the M5 Max and 5 to 31 µs on the T4.
 
 ## Related work
 

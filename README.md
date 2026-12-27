@@ -27,13 +27,13 @@ nothing else.
   <img src="assets/fig-fold.svg" width="100%" alt="Sixteen selected tokens reduced on one, two and four ranks. With one partial result per rank, the tree and the last digits of the output change with the number of ranks. With four strands folded in half, both stay the same.">
 </picture>
 
-<p align="center"><em>One reduction on 1, 2 and 4 ranks. Cells are selected tokens, dots are partial results, and wide lines cross between ranks.</em></p>
+<p align="center"><em>One reduction on 1, 2 and 4 ranks. Boxes are ranks, cells are selected tokens, dots are partial results, and wide lines cross between ranks.</em></p>
 
 ## Results
 
 **The text stays the same.** Qwen3-1.7B answers 64 math problems with sparse attention. When each
-rank returns one partial result, half of the answers have changed by token 128. With strands none
-ever does.
+rank returns one partial result, nine of ten answers change within 384 tokens. With strands none
+does.
 
 <picture>
   <source media="(max-width: 767px)" srcset="assets/fig-text-narrow.svg">

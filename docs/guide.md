@@ -168,7 +168,8 @@ silkern-verify-mlx --require-device   # Apple silicon
 silkern-verify --require-device       # NVIDIA
 ```
 
-Both compare every backend with the oracle, bit for bit, on nine geometries at up to 32 ranks. Exit status 0 means every cell passed, 1 that one failed, and 3 that `--require-device`
+Both compare every backend with the Python reference, bit for bit, on nine geometries at up to 32
+ranks. Exit status 0 means every cell passed, 1 that one failed, and 3 that `--require-device`
 found no backend.
 
 ## When something is refused

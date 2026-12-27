@@ -53,31 +53,45 @@ def test_positions_may_be_uint32_as_argsort_returns_them(device) -> None:
     assert (slots.tolist(), counts.tolist()) == localize_reference(*EXAMPLE, **GEOMETRY)
 
 
-def test_workers_keep_their_own_streams(device) -> None:
-    """A stream belongs to one thread, so an operation on any other stream would fail or race."""
+def test_every_operation_names_its_stream(device) -> None:
+    """The default device is one without streams here, so an operation left to it fails."""
+    stream = mx.default_stream(device)
+    with mx.stream(stream):
+        arrays = _arrays(*EXAMPLE)
+        query, cache = mx.ones((1, 2, 32)), mx.random.normal((800, 1, 32))
+        mx.eval(arrays, query, cache)
+    before = mx.default_device()
+    mx.set_default_device(mx.Device(mx.cpu, 99))
+    try:
+        for strands in (None, 8):
+            slots, counts = localize_mlx(*arrays, **GEOMETRY, strands=strands, stream=stream)
+            assert (slots.tolist(), counts.tolist()) == localize_reference(
+                *EXAMPLE, **GEOMETRY, strands=strands)
+            if device == mx.gpu:
+                partial = fold_mlx(attend_mlx(query, cache, cache, slots, counts, stream=stream),
+                                   stream=stream)
+                mx.eval(combine_mlx([partial, partial], stream=stream))
+    finally:
+        mx.set_default_device(before)
+
+
+def test_each_worker_can_use_a_stream_of_its_own(device) -> None:
     stream = mx.new_thread_local_stream(device)
     ready = Barrier(3)
 
-    def work(index: int) -> None:
+    def work(index: int) -> bool:
         table = [[index + 1, 9, 9, 9]]
         with mx.stream(stream):
             arrays = _arrays([0], table, EXAMPLE[2])
-            query, cache = mx.ones((1, 2, 32)), mx.broadcast_to(mx.arange(640)[:, None, None], (640, 1, 32))
-            cache = cache.astype(mx.float32)
-            mx.eval(arrays, query, cache)
+            mx.eval(arrays)
         ready.wait(timeout=20)
-        for strands in (4, None):
-            slots, counts = localize_mlx(*arrays, **GEOMETRY, strands=strands, stream=stream)
-            assert (slots.tolist(), counts.tolist()) == localize_reference(
-                [0], table, EXAMPLE[2], **GEOMETRY, strands=strands)
-            if device == mx.gpu:
-                partial = attend_mlx(query, cache, cache, slots, counts, scale=0.0, stream=stream)
-                output = combine_mlx([fold_mlx(partial, stream=stream)], stream=stream)
-                chosen = [slot for slot in slots.tolist()[0] if slot >= 0]
-                assert output.tolist()[0][0][0] == pytest.approx(sum(chosen) / len(chosen))
+        slots, counts = localize_mlx(*arrays, **GEOMETRY, strands=4, stream=stream)
+        mx.eval(slots, counts)
+        return (slots.tolist(), counts.tolist()) == localize_reference(
+            [0], table, EXAMPLE[2], **GEOMETRY, strands=4)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        list(pool.map(work, range(3)))
+        assert all(pool.map(work, range(3)))
 
 
 @metal

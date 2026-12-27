@@ -1,0 +1,502 @@
+{
+ "backend": "cuda",
+ "device": "Tesla T4",
+ "cells": [
+  {
+   "backend": "cuda-rows",
+   "geometry": {
+    "width": 1,
+    "block_size": 16,
+    "interleave": 1,
+    "strands": 1,
+    "batch": 3,
+    "heads": 2,
+    "groups": 1,
+    "key_dim": 32,
+    "value_dim": 32,
+    "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-rows",
+   "geometry": {
+    "width": 7,
+    "block_size": 16,
+    "interleave": 1,
+    "strands": 8,
+    "batch": 3,
+    "heads": 4,
+    "groups": 2,
+    "key_dim": 32,
+    "value_dim": 64,
+    "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-rows",
+   "geometry": {
+    "width": 33,
+    "block_size": 8,
+    "interleave": 4,
+    "strands": 4,
+    "batch": 3,
+    "heads": 2,
+    "groups": 1,
+    "key_dim": 64,
+    "value_dim": 32,
+    "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-rows",
+   "geometry": {
+    "width": 255,
+    "block_size": 32,
+    "interleave": 1,
+    "strands": 16,
+    "batch": 3,
+    "heads": 3,
+    "groups": 1,
+    "key_dim": 32,
+    "value_dim": 32,
+    "dtype": "bfloat16"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-rows",
+   "geometry": {
+    "width": 257,
+    "block_size": 64,
+    "interleave": 2,
+    "strands": 32,
+    "batch": 3,
+    "heads": 8,
+    "groups": 2,
+    "key_dim": 32,
+    "value_dim": 32,
+    "dtype": "float16"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-rows",
+   "geometry": {
+    "width": 600,
+    "block_size": 64,
+    "interleave": 1,
+    "strands": 32,
+    "batch": 3,
+    "heads": 2,
+    "groups": 1,
+    "key_dim": 128,
+    "value_dim": 96,
+    "dtype": "bfloat16"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-rows",
+   "geometry": {
+    "width": 2048,
+    "block_size": 64,
+    "interleave": 1,
+    "strands": 32,
+    "batch": 2,
+    "heads": 2,
+    "groups": 1,
+    "key_dim": 64,
+    "value_dim": 64,
+    "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-rows",
+   "geometry": {
+    "width": 4097,
+    "block_size": 64,
+    "interleave": 1,
+    "strands": 32,
+    "batch": 1,
+    "heads": 1,
+    "groups": 1,
+    "key_dim": 32,
+    "value_dim": 32,
+    "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-rows",
+   "geometry": {
+    "width": 16384,
+    "block_size": 64,
+    "interleave": 1,
+    "strands": 8,
+    "batch": 1,
+    "heads": 1,
+    "groups": 1,
+    "key_dim": 32,
+    "value_dim": 32,
+    "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-tiles",
+   "geometry": {
+    "width": 1,
+    "block_size": 16,
+    "interleave": 1,
+    "strands": 1,
+    "batch": 3,
+    "heads": 2,
+    "groups": 1,
+    "key_dim": 32,
+    "value_dim": 32,
+    "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-tiles",
+   "geometry": {
+    "width": 7,
+    "block_size": 16,
+    "interleave": 1,
+    "strands": 8,
+    "batch": 3,
+    "heads": 4,
+    "groups": 2,
+    "key_dim": 32,
+    "value_dim": 64,
+    "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-tiles",
+   "geometry": {
+    "width": 33,
+    "block_size": 8,
+    "interleave": 4,
+    "strands": 4,
+    "batch": 3,
+    "heads": 2,
+    "groups": 1,
+    "key_dim": 64,
+    "value_dim": 32,
+    "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-tiles",
+   "geometry": {
+    "width": 255,
+    "block_size": 32,
+    "interleave": 1,
+    "strands": 16,
+    "batch": 3,
+    "heads": 3,
+    "groups": 1,
+    "key_dim": 32,
+    "value_dim": 32,
+    "dtype": "bfloat16"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-tiles",
+   "geometry": {
+    "width": 257,
+    "block_size": 64,
+    "interleave": 2,
+    "strands": 32,
+    "batch": 3,
+    "heads": 8,
+    "groups": 2,
+    "key_dim": 32,
+    "value_dim": 32,
+    "dtype": "float16"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-tiles",
+   "geometry": {
+    "width": 600,
+    "block_size": 64,
+    "interleave": 1,
+    "strands": 32,
+    "batch": 3,
+    "heads": 2,
+    "groups": 1,
+    "key_dim": 128,
+    "value_dim": 96,
+    "dtype": "bfloat16"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-tiles",
+   "geometry": {
+    "width": 2048,
+    "block_size": 64,
+    "interleave": 1,
+    "strands": 32,
+    "batch": 2,
+    "heads": 2,
+    "groups": 1,
+    "key_dim": 64,
+    "value_dim": 64,
+    "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-tiles",
+   "geometry": {
+    "width": 4097,
+    "block_size": 64,
+    "interleave": 1,
+    "strands": 32,
+    "batch": 1,
+    "heads": 1,
+    "groups": 1,
+    "key_dim": 32,
+    "value_dim": 32,
+    "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  },
+  {
+   "backend": "cuda-tiles",
+   "geometry": {
+    "width": 16384,
+    "block_size": 64,
+    "interleave": 1,
+    "strands": 8,
+    "batch": 1,
+    "heads": 1,
+    "groups": 1,
+    "key_dim": 32,
+    "value_dim": 32,
+    "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true,
+    "replay": true,
+    "allocation": true,
+    "guards": true
+   },
+   "error": null
+  }
+ ],
+ "skipped": null,
+ "metadata": {
+  "silkern": "3.0.0",
+  "python": "3.13.18",
+  "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+  "seed": 0,
+  "torch": "2.14.1+cu130",
+  "triton": "3.8.0"
+ },
+ "ok": true
+}

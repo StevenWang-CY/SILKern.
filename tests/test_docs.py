@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
-from render_tables import tables  # tools/ is on pytest's path
+from render_tables import quotes  # tools/ is on pytest's path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCUMENTS = sorted([*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md"), *(
@@ -66,7 +67,14 @@ def test_python_examples_run(document) -> None:
         pytest.skip("no example here runs on this machine")
 
 
-def test_the_report_holds_the_tables_of_the_records() -> None:
-    report = (ROOT / "docs" / "report.md").read_text()
-    for table in tables():
-        assert table in report, f"run tools/render_tables.py and paste:\n{table}"
+def test_the_report_quotes_the_records() -> None:
+    report = " ".join((ROOT / "docs" / "report.md").read_text().split())
+    for quote in quotes():
+        assert " ".join(quote.split()) in report, f"tools/render_tables.py prints:\n{quote}"
+    record = json.loads((ROOT / "evidence" / "decode-qwen3-1.7b.json").read_text())
+    for name, arm in record["arms"].items():
+        same = arm["identical_after_step"]
+        if name.startswith("strands") or name == "per-rank/1":
+            assert set(same) == {record["requests"]}  # "With strands none does."
+        else:
+            assert same[383] <= record["requests"] / 10  # "Nine of ten answers change."

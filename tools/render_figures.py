@@ -115,11 +115,12 @@ def outputs() -> dict[tuple[bool, int], str]:
     return result
 
 
-def _reduction(s: Figure, x: float, y: float, degree: int, strands: bool, output: str) -> None:
-    across, below = tree(s, x, y, degree, strands)
+def _reduction(s: Figure, x: float, y: float, degree: int, strands: bool, output: str, *,
+               cls: str = "title", **options) -> None:
+    across, below = tree(s, x, y, degree, strands, **options)
     # The digits that change with the degree stand out.
     label = output if strands else [(output[:-2], ""), (output[-2:], "varies")]
-    s.text(across, below + 23, label, "title", anchor="middle")
+    s.text(across, below + 23, label, cls, anchor="middle")
 
 
 def _ranks(degree: int) -> str:
@@ -136,29 +137,31 @@ def render_fold() -> None:
         "the tokens always form the same four strands and the same tree, only the rank boxes "
         f"around it change, and the output is {output[True, 1]} every time."
     )
-    rows = ((False, "One partial result per rank, the usual practice", "One partial result per rank"),
-            (True, "SILKern: the same four strands, folded in half", "SILKern: four strands, folded in half"))
+    rows = ((False, "One partial result per rank, the usual practice"),
+            (True, "SILKern: the same four strands, folded in half"))
 
     s = Figure(WIDE, 596, title, description, TREE_CSS)
     for column, degree in enumerate(DEGREES):
         x = 30 + column * (WIDE - TREE - 60) / 2
         s.text(x + TREE / 2, 30, _ranks(degree), "title", anchor="middle")
-        for row, (strands, *_) in enumerate(rows):
+        for row, (strands, _) in enumerate(rows):
             _reduction(s, x, 104 + row * 276, degree, strands, output[strands, degree])
-    for row, (_, heading, _) in enumerate(rows):
+    for row, (_, heading) in enumerate(rows):
         s.line([(20, 52 + row * 276), (WIDE - 20, 52 + row * 276)])
         s.text(20, 84 + row * 276, heading, "title")
     s.save("fig-fold.svg")
 
-    n = Figure(NARROW, 1660, title, description, TREE_CSS)
-    y = 30
-    for strands, _, heading in rows:
-        n.text(16, y, heading, "title")
-        for degree in DEGREES:
-            n.text(NARROW / 2, y + 36, _ranks(degree), anchor="middle")
-            _reduction(n, (NARROW - TREE) / 2, y + 50, degree, strands, output[strands, degree])
-            y += 260
-        y += 50
+    # On a phone the two reductions stand side by side, too small to name the ranks.
+    n = Figure(NARROW, 530, title, description, TREE_CSS)
+    scale = 0.56
+    for column, (strands, heading) in enumerate(((False, "One partial per rank"), (True, "SILKern"))):
+        x = 20 + column * (NARROW - TREE * scale - 40)
+        n.text(x + TREE * scale / 2, 28, heading, "title", anchor="middle")
+        for row, degree in enumerate(DEGREES):
+            _reduction(n, x, 74 + row * 160, degree, strands, output[strands, degree],
+                       cls="", scale=scale, named=False)
+    for row, degree in enumerate(DEGREES):
+        n.text(NARROW / 2, 64 + row * 160, _ranks(degree), "soft", anchor="middle")
     n.save("fig-fold-narrow.svg")
 
 
