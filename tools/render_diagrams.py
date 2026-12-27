@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import random
 
-from figure_style import CAPTION, NARROW, NOTE, VALUE, WIDTH, Figure
+from figure_style import CAPTION, NARROW, NOTE, VALUE, WIDTH, Figure, measure
 
 from silkern import attend_reference, combine_reference, localize_reference
 from silkern.float32 import single
@@ -45,7 +45,7 @@ def _worked_attention() -> dict[tuple[str, int], str]:
     return shown
 
 
-CELL, TRACK, GAP = 14, 56, 20  # a token, a strand of four, the space between strands
+CELL, TRACK, GAP = 15, 60, 24  # a token, a strand of four, the space between strands
 CELL_WIDTH = 4 * TRACK + 3 * GAP
 
 
@@ -54,14 +54,14 @@ def _reduction(s: Figure, x: float, y: float, degree: int, strands: bool, value:
     leaves = 4 if strands else degree
     centers = [x + TRACK / 2 + i * (TRACK + GAP) for i in range(4)]  # strands 0, 2, 1, 3
     order = (0, 2, 1, 3)
-    levels = [y + 74, y + 110, y + 146]
+    levels = [y + 78, y + 116, y + 154]
     # Rank boxes: each holds its tokens and every node it can compute alone.
     share = 4 // degree
     depth = {4: 2, 2: 1, 1: 0}[share] if strands else 0
     for rank in range(degree):
-        left = centers[rank * share] - TRACK / 2 - 9
-        right = centers[rank * share + share - 1] + TRACK / 2 + 9
-        s.rect(left, y, right - left, levels[depth] + 16 - y, "p-panel-b", rx=6)
+        left = centers[rank * share] - TRACK / 2 - 10
+        right = centers[rank * share + share - 1] + TRACK / 2 + 10
+        s.rect(left, y, right - left, levels[depth] + 17 - y, "rank", rx=6)
         s.text((left + right) / 2, y + 21, f"rank {order[rank * share]}" if degree > 1 else "rank 0",
                size=NOTE, anchor="middle", cls="soft")
     # Tokens: each leaf's tokens in the selector's order, colored by strand.
@@ -88,14 +88,19 @@ def _reduction(s: Figure, x: float, y: float, degree: int, strands: bool, value:
         for center in row:
             s.circle(center, levels[level], 5, "node")
         row, level = merged, level + 1
-    s.line([(row[0], levels[level]), (row[0], y + 178)], cls="crossing" if degree > 1 else "edge",
+    s.line([(row[0], levels[level]), (row[0], y + 186)], cls="crossing" if degree > 1 else "edge",
            collide=False)
     s.circle(row[0], levels[level], 5, "node")
-    s.text(row[0] + 20, y + 200, value[:-2], size=VALUE, anchor="end")
-    s.text(row[0] + 20, y + 200, value[-2:], size=VALUE, cls="" if strands else "orange tint")
+    # The digits that depend on the degree are set apart; each number is one word to the checks.
+    width, tail = measure(value, VALUE), measure(value[-2:], VALUE)
+    left = row[0] - width / 2
+    s.text(left, y + 208, value[:-2] if not strands else value, size=VALUE)
+    if not strands:
+        s.text(left + width - tail, y + 208, value[-2:], size=VALUE, cls="orange tint", collide=False)
 
 
 FOLD_CSS = (
+    ".rank{fill:var(--ground-b);stroke:var(--wire);stroke-width:1.1}"
     ".token{fill:var(--w);stroke:var(--c);stroke-width:1.1}"
     ".edge{fill:none;stroke:var(--outline);stroke-width:1.6}"
     ".crossing{fill:none;stroke:var(--flow);stroke-width:3.4}"
@@ -116,8 +121,8 @@ def render_fold() -> None:
         "SILKern: the tokens always form the same four strands and the same tree, only the rank "
         f"boxes around it change, and the output is {values['strands', 1]} every time."
     )
-    pitch, top = (WIDTH - CELL_WIDTH) / 2 - 30, 70
-    s = Figure(WIDTH, 584, "The same tree on one, two and four ranks", description)
+    pitch, top = (WIDTH - CELL_WIDTH - 60) / 2, 70
+    s = Figure(WIDTH, 598, "The same tree on one, two and four ranks", description)
     s.readme = True
     s.raw(f"<style>{FOLD_CSS}</style>")
     for column, degree in enumerate(DEGREES):
@@ -125,13 +130,13 @@ def render_fold() -> None:
         s.text(x + CELL_WIDTH / 2, 30, "1 rank" if degree == 1 else f"{degree} ranks",
                size=CAPTION, anchor="middle")
         for row, (name, _) in enumerate(TITLES):
-            _reduction(s, x, top + 36 + row * 268, degree, name == "strands", values[name, degree])
+            _reduction(s, x, top + 36 + row * 274, degree, name == "strands", values[name, degree])
     for row, (_, title) in enumerate(TITLES):
-        s.text(20, top + 16 + row * 268, title, size=CAPTION)
-        s.rule(20, WIDTH - 20, top - 16 + row * 268, cls="rule")
+        s.text(20, top + 16 + row * 274, title, size=CAPTION)
+        s.rule(20, WIDTH - 20, top - 16 + row * 274, cls="rule")
     s.save("fig-fold.svg")
 
-    n = Figure(NARROW, 1540, "The same tree on one, two and four ranks, narrow", description)
+    n = Figure(NARROW, 1700, "The same tree on one, two and four ranks, narrow", description)
     n.readme = True
     n.raw(f"<style>{FOLD_CSS}</style>")
     y = 28
@@ -139,10 +144,13 @@ def render_fold() -> None:
         n.text(14, y, title if name == "strands" else "One partial result per rank, as usual",
                size=CAPTION)
         for degree in DEGREES:
-            n.text(14, y + 40, "1 rank" if degree == 1 else f"{degree} ranks", size=NOTE, cls="soft")
-            _reduction(n, (NARROW - CELL_WIDTH) / 2 + 40, y + 22, degree, name == "strands", values[name, degree])
-            y += 238
-        y += 40
+            y += 38
+            n.text(NARROW / 2, y, "1 rank" if degree == 1 else f"{degree} ranks", size=NOTE,
+                   anchor="middle")
+            _reduction(n, (NARROW - CELL_WIDTH) / 2, y + 14, degree, name == "strands",
+                       values[name, degree])
+            y += 226
+        y += 50
     n.save("fig-fold-narrow.svg")
 
 

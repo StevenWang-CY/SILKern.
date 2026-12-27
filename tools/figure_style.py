@@ -529,6 +529,7 @@ class Figure:
         self.items: list[str] = []
         self.boxes: list[Box] = []
         self.wires: list[tuple[list[tuple[float, float]], tuple[str, ...]]] = []
+        self.covers: list[tuple[int, Box]] = []  # shapes, with how many labels lie beneath
         self.glyphs: dict[str, set[str]] = {face: set() for face in FACES}
         self.readme = False  # set by the README-figure helpers; adds README_CSS
 
@@ -599,6 +600,7 @@ class Figure:
         self.items.append(svg)
 
     def rect(self, x, y, w, h, cls, rx: float = 0) -> None:
+        self.covers.append((len(self.boxes), Box(x, y, x + w, y + h, cls)))
         radius = f' rx="{_fmt(rx)}"' if rx else ""
         self.items.append(
             f'<rect x="{_fmt(x)}" y="{_fmt(y)}" width="{_fmt(w)}" height="{_fmt(h)}"'
@@ -1012,7 +1014,12 @@ class Figure:
     # Export ------------------------------------------------------------------
 
     def check(self) -> None:
-        """Reject text outside the canvas, overlapping text, and connectors across text."""
+        """Reject text that leaves the canvas, is crossed by text or a connector, or lies
+        beneath a shape drawn after it."""
+        for beneath, shape in self.covers:
+            for box in self.boxes[:beneath]:
+                if box.overlaps(shape):
+                    raise ValueError(f"A shape covers text: {box.label!r} by {shape.label!r}")
         for k, box in enumerate(self.boxes):
             if box.x0 < 1 or box.y0 < 1 or box.x1 > self.width - 1 or box.y1 > self.height - 1:
                 raise ValueError(f"Text leaves the canvas: {box.label!r} {box}")

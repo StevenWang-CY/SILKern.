@@ -49,25 +49,42 @@ if triton is not None:
         return slot, period % SEGMENTS, owned & (physical >= 0)
 
     @triton.jit
+    def _ones(segment, here):
+        """1 in the 16-bit field of a column's segment: four counters travel in one int64."""
+        return tl.where(here, 1, 0).to(tl.int64) << (16 * (segment % 4)).to(tl.int64)
+
+    @triton.jit
+    def _field(packed, index):
+        return ((packed >> (16 * (index % 4)).to(tl.int64)) & 0xFFFF).to(tl.int32)
+
+    @triton.jit
     def _localize_rows(req_ids, table, tokens, slots, counts, width, requests, blocks,
                        COLUMNS: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
                        RANK: tl.constexpr, INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
-        """One program per row: segment by segment, a prefix sum gives every destination."""
+        """One program per row. Prefix sums over the row number the survivors of each segment."""
         row = tl.program_id(0).to(tl.int64)
         column = tl.arange(0, COLUMNS)
         inside = column < width
         slot, segment, valid = _map(
             tokens + row * width, table, tl.load(req_ids + row), column, inside, requests, blocks,
             BLOCK_SIZE, RANKS, RANK, INTERLEAVE, SEGMENTS)
-        start = 0
-        for s in tl.static_range(SEGMENTS):
-            here = (valid & (segment == s)).to(tl.int32)
-            position = start + tl.cumsum(here, axis=0) - here
-            tl.store(slots + row * width + position, slot, mask=here != 0)
-            count = tl.sum(here, axis=0)
-            tl.store(counts + row * SEGMENTS + s, count)
-            start += count
-        tl.store(slots + row * width + column, -1, mask=inside & (column >= start))
+        position = tl.zeros([COLUMNS], dtype=tl.int32)
+        kept = tl.zeros([], dtype=tl.int64)
+        lane = tl.arange(0, 4)
+        for word in tl.static_range((SEGMENTS + 3) // 4):
+            here = valid & (segment // 4 == word)
+            one = _ones(segment, here)
+            total = tl.sum(one, axis=0)
+            tl.store(counts + row * SEGMENTS + 4 * word + lane, _field(total, lane),
+                     mask=4 * word + lane < SEGMENTS)
+            # Multiplying by a one in every field turns four counts into their running sums.
+            running = total * 0x0001000100010001
+            first = kept * 0x0001000100010001 + (running << 16)
+            position = tl.where(
+                here, _field(first + tl.cumsum(one, axis=0) - one, segment), position)
+            kept += (running >> 48) & 0xFFFF
+        tl.store(slots + row * width + position, slot, mask=valid)
+        tl.store(slots + row * width + column, -1, mask=inside & (column >= kept))
 
     @triton.jit
     def _count_tiles(req_ids, table, tokens, offsets, width, requests, blocks, tiles,
@@ -80,9 +97,11 @@ if triton is not None:
             tokens + row * width, table, tl.load(req_ids + row), column, column < width, requests,
             blocks, BLOCK_SIZE, RANKS, RANK, INTERLEAVE, SEGMENTS)
         entry = offsets + row * (SEGMENTS * tiles + 1) + tile
-        for s in tl.static_range(SEGMENTS):
-            count = tl.sum((valid & (segment == s)).to(tl.int32), axis=0)
-            tl.store(entry + s * tiles, count)
+        lane = tl.arange(0, 4)
+        for word in tl.static_range((SEGMENTS + 3) // 4):
+            total = tl.sum(_ones(segment, valid & (segment // 4 == word)), axis=0)
+            tl.store(entry + (4 * word + lane) * tiles, _field(total, lane),
+                     mask=4 * word + lane < SEGMENTS)
 
     @triton.jit
     def _scan_tiles(offsets, counts, tiles, ENTRIES: tl.constexpr, SEGMENTS: tl.constexpr):
@@ -109,10 +128,12 @@ if triton is not None:
             tokens + row * width, table, tl.load(req_ids + row), column, column < width, requests,
             blocks, BLOCK_SIZE, RANKS, RANK, INTERLEAVE, SEGMENTS)
         entry = offsets + row * (SEGMENTS * tiles + 1)
-        for s in tl.static_range(SEGMENTS):
-            here = (valid & (segment == s)).to(tl.int32)
-            position = tl.load(entry + s * tiles + tile) + tl.cumsum(here, axis=0) - here
-            tl.store(slots + row * width + position, slot, mask=here != 0)
+        position = tl.load(entry + segment * tiles + tile, mask=valid, other=0)
+        for word in tl.static_range((SEGMENTS + 3) // 4):
+            here = valid & (segment // 4 == word)
+            one = _ones(segment, here)
+            position += tl.where(here, _field(tl.cumsum(one, axis=0) - one, segment), 0)
+        tl.store(slots + row * width + position, slot, mask=valid)
         kept = tl.load(entry + SEGMENTS * tiles)
         tl.store(slots + row * width + column, -1, mask=(column < width) & (column >= kept))
 
@@ -131,62 +152,65 @@ if triton is not None:
         return tl.where(x > -64.0, bits.to(tl.float32, bitcast=True), 0.0)
 
     @triton.jit
-    def _fold_lanes(x, CHUNK: tl.constexpr):
-        """Sum the last axis of a ``(CHUNK, 32)`` tensor by folding it in half."""
+    def _fold_lanes(x, HEADS: tl.constexpr, CHUNK: tl.constexpr):
+        """Sum the last axis of a ``(HEADS, CHUNK, 32)`` tensor by folding it in half."""
         for level in tl.static_range(5):
             first, second = tl.split(
-                tl.permute(tl.reshape(x, (CHUNK, 2, 16 >> level)), (0, 2, 1)))
+                tl.permute(tl.reshape(x, (HEADS, CHUNK, 2, 16 >> level)), (0, 1, 3, 2)))
             x = first + second
-        return tl.reshape(x, (CHUNK,))
+        return tl.reshape(x, (HEADS, CHUNK))
 
     @triton.jit
     def _attend(queries, keys, values, slots, counts, out_values, out_weight, out_peak,
                 width, heads, groups, scale, KEY_DIM: tl.constexpr, VALUE_DIM: tl.constexpr,
-                CHANNELS: tl.constexpr, SEGMENTS: tl.constexpr, CHUNK: tl.constexpr):
-        """One program reduces one strand for one head."""
-        row, head = tl.program_id(0).to(tl.int64), tl.program_id(1)
-        segment = tl.program_id(2)
-        group = head // (heads // groups)
+                CHANNELS: tl.constexpr, SEGMENTS: tl.constexpr, SHARED: tl.constexpr,
+                CHUNK: tl.constexpr):
+        """One program reduces one strand for ``SHARED`` heads that read the same cache rows."""
+        row, segment = tl.program_id(0).to(tl.int64), tl.program_id(2)
+        head = tl.program_id(1) * SHARED + tl.arange(0, SHARED)
+        group = tl.program_id(1) * SHARED // (heads // groups)
         index = tl.arange(0, SEGMENTS)
         lengths = tl.load(counts + row * SEGMENTS + index)
         start = tl.sum(tl.where(index < segment, lengths, 0), axis=0)
         length = tl.sum(tl.where(index == segment, lengths, 0), axis=0)
         chosen = slots + row * width + start
-        query = queries + (row * heads + head) * KEY_DIM
+        query = queries + (row * heads + head[:, None]) * KEY_DIM
         lane, member, channel = tl.arange(0, 32), tl.arange(0, CHUNK), tl.arange(0, CHANNELS)
         RUN: tl.constexpr = KEY_DIM // 32
 
-        total = tl.zeros([CHANNELS], dtype=tl.float32)
-        weight = tl.zeros([], dtype=tl.float32)
-        peak = tl.full([], float("-inf"), tl.float32)
+        total = tl.zeros([SHARED, CHANNELS], dtype=tl.float32)
+        weight = tl.zeros([SHARED], dtype=tl.float32)
+        peak = tl.full([SHARED], float("-inf"), tl.float32)
         for base in range(0, length, CHUNK):
             inside = base + member < length
             slot = tl.load(chosen + base + member, mask=inside, other=0).to(tl.int64)
             key = keys + (slot * groups + group) * KEY_DIM
-            sums = tl.zeros([CHUNK, 32], dtype=tl.float32)
+            sums = tl.zeros([SHARED, CHUNK, 32], dtype=tl.float32)
             for c in tl.static_range(RUN):
                 at = lane * RUN + c
-                q = tl.load(query + at).to(tl.float32) * scale
+                q = tl.load(query + at[None, :]).to(tl.float32) * scale
                 k = tl.load(key[:, None] + at[None, :], mask=inside[:, None], other=0.0)
-                sums = tl.fma(q[None, :], k.to(tl.float32), sums)
-            logits = tl.where(inside, _fold_lanes(sums, CHUNK), float("-inf"))
-            top = tl.maximum(peak, tl.max(logits, axis=0))
-            share, rescale = _weight_of(logits - top), _weight_of(peak - top)
-            total = total * rescale
-            added = tl.zeros([], dtype=tl.float32)
+                sums = tl.fma(q[:, None, :], k.to(tl.float32)[None, :, :], sums)
+            logits = tl.where(inside[None, :], _fold_lanes(sums, SHARED, CHUNK), float("-inf"))
+            top = tl.maximum(peak, tl.max(logits, axis=1))
+            share, rescale = _weight_of(logits - top[:, None]), _weight_of(peak - top)
+            total = total * rescale[:, None]
+            added = tl.zeros([SHARED], dtype=tl.float32)
             for t in tl.static_range(CHUNK):
-                w = tl.max(tl.where(member == t, share, 0.0), axis=0)
+                w = tl.max(tl.where(member[None, :] == t, share, 0.0), axis=1)
                 at = tl.max(tl.where(member == t, slot, 0), axis=0)
                 used = base + t < length
                 v = tl.load(values + (at * groups + group) * VALUE_DIM + channel,
                             mask=used & (channel < VALUE_DIM), other=0.0)
-                total = tl.where(used, tl.fma(w, v.to(tl.float32), total), total)
+                total = tl.where(
+                    used, tl.fma(w[:, None], v.to(tl.float32)[None, :], total), total)
                 added = added + w
             weight = tl.fma(weight, rescale, added)
             peak = top
 
         item = (segment * tl.num_programs(0) + row) * heads + head
-        tl.store(out_values + item * VALUE_DIM + channel, total, mask=channel < VALUE_DIM)
+        tl.store(out_values + item[:, None] * VALUE_DIM + channel[None, :], total,
+                 mask=channel[None, :] < VALUE_DIM)
         tl.store(out_weight + item, weight)
         tl.store(out_peak + item, peak)
 
@@ -379,12 +403,14 @@ def attend_cuda(
     partial = _buffers(
         torch, out, queries, inputs, values=(segments, batch, heads, value_dim),
         weight=(segments, batch, heads), peak=(segments, batch, heads))
+    # Heads that share a group share each read, as far as they come in a power of two.
+    shared = next(n for n in (8, 4, 2, 1) if heads // groups % n == 0)
     with torch.cuda.device(_same_device((*inputs, *partial))):
-        _attend[(batch, heads, segments)](
+        _attend[(batch, heads // shared, segments)](
             *inputs, *partial, width, heads, groups,
             float(key_dim**-0.5 if scale is None else scale),
             KEY_DIM=key_dim, VALUE_DIM=value_dim, CHANNELS=triton.next_power_of_2(value_dim),
-            SEGMENTS=segments, CHUNK=8, num_warps=4)
+            SEGMENTS=segments, SHARED=shared, CHUNK=8, num_warps=4)
     return Partial(*partial)
 
 
