@@ -106,13 +106,16 @@ SILKern's float32 sums.
 
 Microseconds per layer, gathering first → SILKern:
 
-| Queries × tokens | Apple M5 Max | NVIDIA T4 |
-|---|---:|---:|
-| 1 × 2048 | 54 → 53 | 206 → 63 |
-| 8 × 2048 | 624 → 119 | 859 → 248 |
-| 32 × 2048 | 2624 → 529 | 3429 → 786 |
-| 8 × 512 | 171 → 53 | 231 → 95 |
-| 8 × 2048, float32 | 1219 → 181 | 1928 → 485 |
+| Model | Queries | Apple M5 Max | NVIDIA T4 |
+|---|---:|---:|---:|
+| Qwen3-1.7B | 1 | 73 → 53 | 167 → 63 |
+| Qwen3-1.7B | 8 | 712 → 186 | 870 → 337 |
+| Qwen3-8B | 1 | 78 → 56 | 178 → 65 |
+| Qwen3-8B | 8 | 711 → 188 | 874 → 368 |
+| Qwen2.5-7B | 1 | 62 → 45 | 140 → 51 |
+| Qwen2.5-7B | 8 | 382 → 132 | 475 → 241 |
+| DeepSeek-V3.2 | 1 | 84 → 192 | 113 → 334 |
+| DeepSeek-V3.2 | 8 | 382 → 1330 | 715 → 3041 |
 
 The caches are in float16, and all of a cache is on one rank. The times are the fastest of many
 evaluations, and gathering is the faster of two versions. On Apple silicon they are what one more

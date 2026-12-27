@@ -184,7 +184,7 @@ def layer(shape: Shape, batch: int, seconds: float) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("--seconds", type=float, default=10, help="for each row of the record")
+    parser.add_argument("--seconds", type=float, default=20, help="for each row of the record")
     parser.add_argument("--output", type=Path)
     options = parser.parse_args()
     each = options.seconds

@@ -65,6 +65,26 @@
   {
    "backend": "mlx-cpu",
    "geometry": {
+    "width": 40,
+    "block_size": 16,
+    "interleave": 1,
+    "strands": 32,
+    "batch": 1,
+    "heads": 9,
+    "groups": 1,
+    "key_dim": 576,
+    "value_dim": 512,
+    "dtype": "bfloat16"
+   },
+   "checks": {
+    "localize": true,
+    "repeat": true
+   },
+   "error": null
+  },
+  {
+   "backend": "mlx-cpu",
+   "geometry": {
     "width": 255,
     "block_size": 32,
     "interleave": 1,
@@ -243,6 +263,30 @@
     "key_dim": 64,
     "value_dim": 32,
     "dtype": "float32"
+   },
+   "checks": {
+    "localize": true,
+    "attention": true,
+    "degrees": true,
+    "folded": true,
+    "batch": true,
+    "repeat": true
+   },
+   "error": null
+  },
+  {
+   "backend": "metal",
+   "geometry": {
+    "width": 40,
+    "block_size": 16,
+    "interleave": 1,
+    "strands": 32,
+    "batch": 1,
+    "heads": 9,
+    "groups": 1,
+    "key_dim": 576,
+    "value_dim": 512,
+    "dtype": "bfloat16"
    },
    "checks": {
     "localize": true,
