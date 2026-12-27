@@ -5,21 +5,15 @@ build-backend = "hatchling.build"
 [project]
 name = "silkern"
 version = "3.0.0"
-description = "Deterministic sparse-index localization for CUDA/Triton and Apple silicon/MLX"
-# Index descriptions need absolute links; README.md remains the full repo guide.
+description = "Sparse-attention kernels with bit-identical output at every degree of context parallelism"
+# Links in an index description must be absolute, so it is not the README.
 readme = "docs/package-description.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 keywords = [
-    "sparse-attention",
-    "context-parallelism",
-    "determinism",
-    "cuda-graphs",
-    "triton",
-    "mlx",
-    "apple-silicon",
-    "llm-inference",
+    "sparse-attention", "context-parallelism", "determinism", "kv-cache", "llm-inference",
+    "metal", "mlx", "cuda", "triton",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -33,15 +27,12 @@ classifiers = [
     "Topic :: System :: Distributed Computing",
     "Typing :: Typed",
 ]
-# The contract and the oracle are pure Python by design: the base install
-# works on a laptop with no GPU stack present, and torch/triton are opt-in.
-dependencies = []
+dependencies = []  # The reference is plain Python; each GPU stack is an extra.
 
 [project.optional-dependencies]
-gpu = ["torch>=2.4", "triton>=3.0"]
+gpu = ["torch>=2.14", "triton>=3.8,<4"]
 mlx = ["mlx>=0.32.3,!=0.32.4,<0.34; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 dev = ["pytest>=8.0", "ruff>=0.6", "build>=1.2", "fonttools>=4.47"]
-docs = ["fonttools>=4.47"]
 
 [project.urls]
 Homepage = "https://github.com/StevenWang-CY/SILKern."
@@ -57,19 +48,17 @@ silkern-verify-mlx = "silkern.verify:main_mlx"
 [tool.hatch.build.targets.wheel]
 packages = ["silkern"]
 
-# An explicit list keeps local tool folders and caches out of a source release
-# built from a working checkout. Hatch adds pyproject.toml and the license files.
+# An explicit list keeps local folders out of a release built from a working checkout.
+# Hatch adds pyproject.toml and the license files.
 [tool.hatch.build.targets.sdist]
 include = [
     "/silkern",
     "/tests",
     "/bench",
-    "/examples",
     "/docs",
     "/assets",
     "/evidence",
     "/tools",
-    "/conftest.py",
     "/README.md",
     "/CHANGELOG.md",
     "/CONTRIBUTING.md",
@@ -78,13 +67,12 @@ include = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# A typo in a marker or a config key should fail the run, not be ignored: the
-# `gpu` deselection is what keeps CI honest about what it did and did not check.
+pythonpath = ["tools"]
+# A typo in a marker must fail: the markers decide what a run has checked.
 addopts = ["--strict-markers", "--strict-config"]
 markers = [
-    "gpu: requires a CUDA device and Triton (deselect with -m 'not gpu')",
-    "mlx: requires optional MLX (deselect with -m 'not mlx')",
-    "metal: requires an Apple Metal GPU (deselect with -m 'not metal')",
+    "gpu: needs a CUDA device and Triton",
+    "mlx: needs MLX; parts of it also need a Metal GPU",
 ]
 
 [tool.ruff]
@@ -94,8 +82,3 @@ target-version = "py311"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
 ignore = ["E501"]
-
-[tool.ruff.lint.per-file-ignores]
-# The Triton kernels are carried verbatim from the qualified implementation.
-# Reformatting them would invalidate the recorded conformance evidence.
-"silkern/kernels.py" = ["E741"]

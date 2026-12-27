@@ -1,36 +1,25 @@
 cff-version: 1.2.0
-message: >-
-  If you use SILKern in academic work, please cite it. Author metadata is
-  withheld pending peer review of the accompanying manuscript and will be
-  filled in on de-anonymization; until then, cite the software release.
-title: "SILKern: deterministic sparse-index localization for context-parallel decode"
+message: If you use SILKern in academic work, please cite this release.
+title: "SILKern: sparse attention with the same bits on any number of ranks"
 abstract: >-
-  Token-sparse decode selects global logical token positions while
-  context-parallel attention consumes rank-owned physical KV-cache slots.
-  Atomic-reservation converters between the two reserve output segments with atomic
-  additions: they preserve the selected set and its cardinality but leave the
-  order of the consumed prefix unspecified, so it varies across runs of
-  identical input. SILKern provides an exact localization contract, an
-  independent CPU oracle, and two allocation-free Triton implementations
-  (row-wide and hierarchical) that additionally preserve the selector's global
-  order and hold fixed addresses across CUDA-graph replay. An optional MLX
-  backend provides functional localization on Apple silicon using native MLX
-  operations or a fused Metal kernel, with explicit backend-specific memory
-  guarantees and reproducible local conformance and timing tools.
+  Decode context parallelism splits a KV cache across ranks, and the rounding of the attention sum
+  then depends on how many there are. SILKern reduces the selected tokens of sparse attention in 32
+  strands that never span two ranks and folds them along one fixed tree, so the output has the same
+  bits at every degree. Its kernels run on Apple silicon (Metal) and CUDA (Triton), read keys and
+  values in place, and are checked bit for bit against a reference written in plain Python.
 type: software
-version: "2.2.0"
-date-released: "2026-10-09"
+version: "3.0.0"
+date-released: "2026-12-27"
 license: Apache-2.0
 repository-code: "https://github.com/StevenWang-CY/SILKern."
-url: "https://github.com/StevenWang-CY/SILKern./releases/tag/v2.2.0"
+url: "https://github.com/StevenWang-CY/SILKern./releases/tag/v3.0.0"
 authors:
   - name: "The SILKern Authors"
 keywords:
   - sparse attention
   - context parallelism
-  - index localization
   - determinism
-  - CUDA graphs
-  - Apple silicon
-  - MLX
+  - KV cache
   - LLM inference
+  - Metal
+  - Triton

@@ -1,238 +1,53 @@
 # Changelog
 
-## 2.2.0 — 2026-10-09
+## 3.0.0 — 2026-12-27
 
-A second audit of the whole repository, new figures that show where SILKern
-sits in a decode step and how each kernel numbers its survivors, and a redrawn
-brand. The localization contract is unchanged; every behavior fix below has a
-test that fails without it. No NVIDIA experiments were run for this release.
+SILKern now computes the attention, not only the addresses. Its output has the same bits on 1, 2, 4,
+8, 16 or 32 ranks, on Metal and on CUDA. The [report](docs/report.md) explains how.
 
-### Fixed
+### Added
 
-- Figures and the wordmark were transparent, so a reader whose GitHub theme
-  differed from the system theme an SVG image follows saw dark text on a dark
-  page, or light on light. Every figure and the wordmark now paint their own
-  page color and stay legible either way.
-- `localize_reference`, `conformance`, and `conformance_mlx` raise
-  `LocalizationError` for malformed containers, as documented, instead of
-  `TypeError` or a bare `ValueError`. The oracle accepts any iterable of rows,
-  and its message names the offending type.
-- The selected-attention benchmark fills every cache slot that no token occupies
-  with NaN, including all of placeholder page 0, so a consumer that skips
-  masking gathered values fails its qualification gate. Record 09's fixture
-  held zeros there, which let such a consumer pass.
-- `python -m silkern` exits 64 for a `--matrix` file nested too deeply and for a
-  `--batch` too large for the built-in matrix, instead of a traceback or a
-  silent skip on a machine without a device.
-- Both verifiers, the benchmarks, and the examples run under `python -OO`, and
-  the gather example's self-check no longer disappears under `python -O`.
-- Usage lines name the command a reader typed, such as `python -m silkern`,
-  rather than `__main__.py`.
+- `attend`, `fold` and `combine` for Metal, CUDA and the Python reference. They read keys and values
+  in place and reduce the selected tokens in strands that never span two ranks.
+- `strands=` for `localize`, which groups the slots of a row by strand.
+- A reference with exact float32 arithmetic. Backends must match it bit for bit.
+- `out=` buffers for every CUDA function, so all three steps fit in one CUDA graph.
+- `bench/decode.py`, which decodes with a real model at several degrees and compares the text.
 
 ### Changed
 
-- The MLX verifier checks the oracle on contiguous inputs, the layout the Metal
-  kernel reads without a copy, and a new `layouts` check requires a strided view
-  of the same values to give the same result. Reports use schema 3.
-- The CUDA launchers annotate their tensors as `torch.Tensor`, and the oracle's
-  annotations accept iterables, so NumPy arrays type-check.
-- The CUDA verifier derives each expected row, in both layouts, with one
-  function shared by the harness and its tests.
-- `fonttools` joins the `dev` extra, so continuous integration regenerates every
-  figure and compares it with the committed file.
+- `localize_cuda` replaces `localize_rowwise` and `localize_hierarchical`. It picks the kernel from
+  the row width, which may now be up to 16384. `tile_size=` still selects the tiled one.
+- One output layout: survivors first, then `-1`. The option to keep columns in place is gone, and so
+  is the exception for a single rank.
+- A token whose block has a negative entry, or whose request is outside the table, is dropped on
+  every backend.
+- `LocalizationError` is now `SilkernError`, and `rows` in `localize_reference` is now `tokens`.
+- Metal kernels no longer compile again for another rank, degree or table size.
 
-### Tests
+### Removed
 
-- The multiply-high division is checked against Python's `divmod` at the int32
-  limit for 327 divisors, on the CPU and GPU streams, and end to end on the
-  largest token of the last of seven ranks.
-- New controls: a localizer wrong for one memory layout only, one that clamps
-  only request ids past the table, exact bounds of the workspace, fixture, and
-  adapter checks, every command under `-OO`, and examples without `assert`.
-- `tests/test_figures.py` regenerates every SVG and fails on a hand edit, a stale
-  export, or a file without a generator. A packaging test pins every
-  hand-written release link and the citation to the package version.
+- The vLLM adapter. vLLM has localized rows in a stable order by itself since
+  [#50365](https://github.com/vllm-project/vllm/pull/50365).
+- The evidence of 2.x, which describes kernels that are gone. It stays at
+  [v2.2.0](https://github.com/StevenWang-CY/SILKern./tree/v2.2.0/evidence).
 
-### Documentation and evidence
+## 2.2.0 — 2026-10-09
 
-- A new opening figure follows one decode step on two ranks: the selector, each
-  rank's localization against its own KV cache, sparse attention, and the
-  cross-rank combination. The ownership, translation, and compaction figure,
-  renamed `fig-localization.svg`, moves beside the paragraph it illustrates.
-- A new figure in [Architecture](docs/architecture.md#stable-destinations) draws
-  how the rowwise, hierarchical, and Metal kernels number one row's survivors
-  identically.
-- A redrawn brand, generated by `tools/render_brand.py`: a static woven mark
-  without gradients or animation, a Manrope wordmark converted to outlines, a
-  new social card, and three line icons, for a processor, a system on a chip,
-  and an accelerator module, beside the platform names in the README's tables.
-  The README's badges are now all live.
-- Corrections: record 07's Metal kernel already synchronized group totals and
-  used unsigned arithmetic, and record 08 changed host normalization and the
-  verifier's pass criteria; records 07 and 08 point to record 10 for current
-  conformance; record 10 explains why its JSON reports version 2.0.0; the
-  release review no longer calls record 09 current and states the fuzzing count
-  that the tests actually run.
+- Malformed inputs raise one error type from every entry point.
+- The MLX verifier also checks strided inputs.
+- Figures stay legible when the theme on GitHub differs from the system's.
 
 ## 2.1.0 — 2026-10-07
 
-A correctness and verification release after an independent audit of 2.0.0.
-The localization contract is unchanged; every fix below has a test that fails
-against 2.0.0. No NVIDIA experiments were run for this release.
-
-### Fixed
-
-- Refuse `mx.compile(..., shapeless=True)` around the native MLX path on its
-  first call, as the Metal path already did. Shapeless replays kept the first
-  trace's table and row sizes and skipped validation, so they could return
-  another request's pages, accept rows wider than 4096, and write past a stale
-  output buffer.
-- Create every native MLX operation on the selected stream instead of switching
-  MLX's process-wide default device, which let concurrent CPU and GPU calls
-  move each other's work. Integer division is done by exact multiplication,
-  because MLX 0.32.3's integer `floor_divide` places part of its work on the
-  default stream.
-- Make `silkern.conformance()` fail on defects it previously passed: a captured
-  graph that does no work, a launcher that writes only once or leaks memory, and
-  a graph that replays inputs frozen at capture. Outputs and workspace are
-  poisoned before every checked launch and replay, replays alternate their
-  inputs between two fixtures with different results, and a new `allocation`
-  check measures memory around every launch, the capture, and every replay.
-  Verified on CPU with a stand-in for PyTorch; not yet run on NVIDIA hardware.
-- Treat an installed but unimportable PyTorch, Triton, or MLX as an unavailable
-  backend that names the import error. `import silkern` now survives a broken
-  Triton, and neither verifier nor the CUDA benchmarks print a traceback.
-
-### Changed
-
-- The custom Metal kernel reads the batch, row width, and block-table shape at
-  run time, so new request or page counts reuse the compiled kernel instead of
-  compiling another (about 43 ms each on an M5 Max).
-- One aliasing rule for both CUDA launchers: the read-only inputs may share
-  storage, while outputs and workspace each need storage of their own.
-  `localize_hierarchical` and the vLLM adapter now accept aliased inputs, as
-  `localize_rowwise` did.
-- Conformance geometries accept `compact_valid_to_front` and `num_warps`; the
-  default CUDA matrix adds every vLLM-qualified width-2048 pairing and
-  column-preserving cells with several ranks; `python -m silkern --matrix FILE`
-  checks a deployment's own geometries.
-- The MLX verifier also runs native MLX on the CPU stream, with seeded tables of
-  1–9 requests and 1–48 pages, batch 8, and widths 256, 257, and 4095: 90 cells
-  by default. Without Metal the CPU cells still run. Reports use schema 2 and
-  record the imported module versions.
-- Both verifiers exit 64 on a usage error, so exit 2 means only that the
-  required device is unavailable.
-
-### Tests
-
-- Property tests check the oracle against an independent restatement of the
-  contract and against metamorphic properties; differential fuzzing compares the
-  MLX and Metal paths with the oracle at every scan boundary; the documentation's
-  links, anchors, and Python examples are tested.
-- Negative controls drive the real conformance harnesses with broken localizers
-  and broken optional runtimes, and fail against the previous verifiers.
-
-### Documentation and evidence
-
-- Restructure the README: plain sections, a runnable quickstart, and a visible
-  citation, with each figure beside the section it explains under a one-line
-  caption. Full captions live in the guides.
-- Typeset every figure as one system in embedded STIX Two subsets, replacing the
-  `docs` extra's Matplotlib dependency with fontTools, and set the figures in
-  print conventions: ink text, identity carried by cell fills, ruled operation
-  stages, dashed memory outlines, and an Apple dot plot that keeps every
-  geometry on one zero-based scale. Export rejects overlapping labels,
-  connectors across text, text too light to read, and narrow crops that cut a
-  label. The opening figure follows one row from global positions through the
-  page table to compacted physical slots.
-- Add record `10`: the post-audit verifier's 90-cell report and a same-process
-  comparison with record 09's sources, in which the Metal kernel's latency is
-  unchanged and compiled MLX is about 3% faster. Document that one of record
-  09's three sessions ran slower for both arms.
-- List the source distribution's contents explicitly, so local tool folders
-  cannot leak into a release built from a working checkout.
+- `mx.compile(..., shapeless=True)` is refused instead of replaying stale shapes.
+- Concurrent CPU and GPU calls no longer move each other's work between streams.
+- The CUDA verifier fails on graphs that do no work, freeze their inputs or allocate.
 
 ## 2.0.0 — 2026-10-06
 
-First tagged software release. This release includes the Apple/MLX and
-hardening work developed under the unreleased `0.2.0` version. Recorded
-measurements retain their original version labels and source hashes.
+- Localization on Apple silicon, with a Metal kernel and a path of MLX operations.
 
-### Apple silicon and MLX
+## 0.1.0 — 2026-08-04
 
-- Add `localize_mlx` with a custom Metal implementation and compositional MLX
-  path, explicit backend selection, stream support, and lazy returned arrays.
-- Accept MLX thread-local stream handles for independent worker graphs and
-  preserve the caller's default stream and device.
-- Preserve the existing localization semantics: stable survivor order, exact
-  counts, grouped interleave, duplicate selections, negative page entries, and
-  the single-rank compaction bypass.
-- Mask invalid MLX request rows on the device; validate metadata without host
-  array reads. Document signed 32-bit arithmetic preconditions.
-- Synchronize Metal SIMD-group totals before the cross-group prefix scan and
-  use unsigned Metal physical-slot arithmetic to avoid signed-overflow undefined
-  behavior; supported physical results must still fit signed `int32`.
-- Map Metal rows onto the grid's second dimension so large legal batches do
-  not overflow the first dimension during launch construction.
-- Add Apple conformance, oracle comparisons, benchmarks, and a runnable
-  [sparse-gather example](examples/mlx_sparse_gather.py).
-- Add a tested single-head selected-attention example with safe gathers,
-  shared softmax normalization, empty selections, and logical-shard recombination.
-
-### Reliability and packaging
-
-- Tighten integer, boolean, shape, geometry, and workspace validation.
-- Reject unresolved CUDA lazy-negation views and overlapping byte ranges across
-  distinct storage objects; reject adapter preparation during capture on either
-  the caller's current device or the target device.
-- Bound CUDA row batches before launch or adapter allocation to match the
-  device grid's signed 32-bit extent.
-- Harden vLLM adapter preparation and retain bound inputs for its fixed-buffer
-  lifetime; reject unsafe rebinding and unsupported geometry.
-- Keep accelerator dependencies optional and provide separate Apple and CUDA
-  verification entry points.
-- Expand base-package, isolated-wheel, and Apple CI checks. Metal availability
-  is reported explicitly; hosted CI alone does not qualify Apple GPU hardware.
-- Require a working MLX CPU runtime in Apple CI, use a supported macOS runner
-  and Node 24 actions, and document CUDA stream ordering and captured-storage
-  lifetime requirements.
-- Preserve Apple conformance artifacts after failed checks and validate package
-  metadata, including a package-index description with absolute documentation links.
-- Validate CUDA diagnostic inputs and oracle agreement before observations;
-  these diagnostic changes have host regression coverage and remain unqualified
-  on NVIDIA hardware in this update.
-
-### Documentation and evidence
-
-- Embed the consumer figure in the README and add narrow layouts for every
-  figure. Preserve tensor and memory glyphs at readable sizes in side panels
-  and on phones; verify GitHub's rendered responsive image sources.
-- Add architecture and Apple integration guides with separate memory-ownership
-  guarantees for MLX and CUDA.
-- Add a practical consumer guide for safe gathers, prefix versus column masks,
-  empty selections, and selected-attention normalization across logical shards.
-- Rework the README and vector diagrams; correct canonical repository links to
-  `StevenWang-CY/SILKern.`.
-- Add reproducible tensor, page-table, cache, and consumer diagrams with labeled
-  survivor paths. Present Apple latency in grouped bars with zero baselines,
-  direct values, and a separate consumer scale; preserve archived CUDA intervals.
-- Unify all six figures with shared typography and theme tokens. Use bracketed
-  vectors, indexed K/V matrices, explicit mask paths, and consistent mathematical
-  typography. Organize localization and consumption into three-panel figures;
-  move explanatory detail into captions and present Apple latency in a compact
-  two-by-two chart with aligned scales and direct labels.
-- Clarify that historical H100 converter timings cover a complete 48-layer
-  segment, retain the 64K rowwise regression, and remove unsupported universal
-  dispatch and serving-performance claims.
-- Separate historical NVIDIA artifacts from current host and Apple validation.
-  No NVIDIA experiments were run for this update.
-- Retain earlier Apple measurements and add record 09 with 16-repeat conformance,
-  per-session compiled changing-input gates, and three fresh sessions for both
-  localization and a complete selected-attention consumer. Current tables and
-  figures use this checkpoint's source hashes and measured ratios.
-
-## 0.1.0
-
-Initial repository release of the Python localization oracle, deterministic
-rowwise and hierarchical CUDA/Triton implementations, fixed-buffer vLLM adapter,
-verification tools, and archived experimental evidence.
+- The localization contract, its Python reference, and two Triton kernels.
