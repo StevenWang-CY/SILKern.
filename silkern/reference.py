@@ -1,0 +1,236 @@
+"""The contract, as the slowest and most obviously correct code in the package.
+
+Three functions define SILKern. Every backend must return what they return: the
+same integers from :func:`localize_reference`, and the same 32 bits per value
+from :func:`attend_reference` and :func:`combine_reference`.
+
+**Localize** turns the global token positions a selector chose into slots of one
+rank's paged KV cache. Position ``t`` survives when it is nonnegative, its owner
+``(t // interleave) % dcp_size`` is this rank, and its local block is mapped.
+Survivors are grouped by strand and keep the selector's order inside each strand.
+
+**Attend** reduces one strand at a time, in that order, eight tokens at once: a
+running maximum of the logits, a running sum of the weights, and a running sum
+of the weighted values.
+
+**Combine** folds partial results in half: the first half onto the second, until
+one is left. Strands ``v`` and ``v + n/2`` meet at every level, so the strands
+of one rank always form a complete subtree. The degree of parallelism decides
+where a node of the tree is evaluated, never which nodes there are.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Sequence
+from itertools import accumulate
+from numbers import Integral
+from typing import Any, NamedTuple
+
+from silkern.errors import LocalizationError
+from silkern.float32 import exp, fma, single
+from silkern.geometry import MAX_ROW_WIDTH, Geometry
+
+#: Partial sums a dot product is split into; the width of a SIMD group or warp.
+LANES = 32
+#: Tokens reduced against one running maximum.
+CHUNK = 8
+
+
+class Partial(NamedTuple):
+    """Attention over some of the strands, before normalization.
+
+    The leading axis of each field holds ``parts`` subtrees that are still to be
+    folded together. Part ``p`` covers every strand ``s`` with ``s % parts == p``.
+    """
+
+    #: Weighted values, ``(parts, batch, heads, value_dim)``.
+    values: Any
+    #: Sum of the weights, ``(parts, batch, heads)``.
+    weight: Any
+    #: Largest logit; weights are relative to it. ``-inf`` when nothing was selected.
+    peak: Any
+
+
+def _rows(name: str, value: Iterable) -> list[list[int]]:
+    """A nonempty rectangular list of integer rows, or a LocalizationError."""
+    try:
+        rows = [list(row) for row in value]
+    except TypeError as exc:
+        raise LocalizationError(f"{name} must be a sequence of integer rows") from exc
+    if not rows or not rows[0] or any(len(row) != len(rows[0]) for row in rows):
+        raise LocalizationError(f"{name} must be nonempty and rectangular")
+    for row in rows:
+        for item in row:
+            if not isinstance(item, Integral) or isinstance(item, bool):
+                raise LocalizationError(f"{name} must contain integers, not {type(item).__name__}")
+    return [[int(item) for item in row] for row in rows]
+
+
+def localize_reference(
+    req_ids: Iterable[int],
+    block_table: Iterable[Iterable[int]],
+    tokens: Iterable[Iterable[int]],
+    *,
+    block_size: int,
+    dcp_size: int,
+    dcp_rank: int,
+    dcp_interleave: int = 1,
+    strands: int | None = None,
+) -> tuple[list[list[int]], list]:
+    """Slots of the selected tokens this rank stores, and how many there are.
+
+    Returns ``(slots, counts)``. Row ``i`` of ``slots`` is as wide as row ``i`` of
+    ``tokens``: survivors first, then ``-1``. Without ``strands`` they form one
+    segment and ``counts[i]`` is its length. With ``strands`` they form
+    ``strands // dcp_size`` consecutive segments, and ``counts[i]`` lists their
+    lengths. A token is dropped, not an error, when it is negative, belongs to
+    another rank, names a request outside the table, or falls in a block that is
+    beyond the table or has a negative entry.
+    """
+    geometry = Geometry.of(
+        block_size=block_size, dcp_size=dcp_size, dcp_rank=dcp_rank,
+        dcp_interleave=dcp_interleave, strands=strands,
+    )
+    table = _rows("block_table", block_table)
+    selection = _rows("tokens", tokens)
+    requests = _rows("req_ids", [req_ids])[0]
+    if len(requests) != len(selection):
+        raise LocalizationError("req_ids must contain one request id per row")
+    if len(selection[0]) > MAX_ROW_WIDTH:
+        raise LocalizationError(f"row width exceeds {MAX_ROW_WIDTH}")
+
+    slots, counts = [], []
+    for request, row in zip(requests, selection, strict=True):
+        segments: list[list[int]] = [[] for _ in range(geometry.segments)]
+        blocks = table[request] if 0 <= request < len(table) else []
+        for token in row:
+            if token < 0:
+                continue
+            group, lane = divmod(token, geometry.dcp_interleave)
+            period, owner = divmod(group, geometry.dcp_size)
+            local = period * geometry.dcp_interleave + lane
+            block, offset = divmod(local, geometry.block_size)
+            if owner == geometry.dcp_rank and block < len(blocks) and blocks[block] >= 0:
+                slot = blocks[block] * geometry.block_size + offset
+                segments[period % geometry.segments].append(slot)
+        kept = [slot for segment in segments for slot in segment]
+        slots.append(kept + [-1] * (len(row) - len(kept)))
+        counts.append([len(segment) for segment in segments] if strands is not None else len(kept))
+    return slots, counts
+
+
+def _dot(query: Sequence[float], key: Sequence[float]) -> float:
+    """Each lane sums its own run of channels; the lanes then fold in half."""
+    run = len(query) // LANES
+    sums = []
+    for lane in range(LANES):
+        total = 0.0
+        for channel in range(lane * run, (lane + 1) * run):
+            total = fma(query[channel], key[channel], total)
+        sums.append(total)
+    while len(sums) > 1:
+        half = len(sums) // 2
+        sums = [single(sums[i] + sums[i + half]) for i in range(half)]
+    return sums[0]
+
+
+def _strand(
+    query: Sequence[float], keys: Sequence, values: Sequence, slots: Sequence[int], dim: int
+) -> tuple[list[float], float, float]:
+    """One head over one strand: ``(weighted values, weight, peak)``."""
+    total, weight, peak = [0.0] * dim, 0.0, -math.inf
+    for start in range(0, len(slots), CHUNK):
+        chunk = slots[start : start + CHUNK]
+        logits = [_dot(query, keys[slot]) for slot in chunk]
+        top = max(peak, *logits)
+        rescale = exp(single(peak - top))
+        total, weight, peak = [single(v * rescale) for v in total], single(weight * rescale), top
+        for slot, logit in zip(chunk, logits, strict=True):
+            w = exp(single(logit - peak))
+            weight = single(weight + w)
+            total = [fma(w, v, t) for v, t in zip(values[slot], total, strict=True)]
+    return total, weight, peak
+
+
+def attend_reference(
+    queries: Sequence, keys: Sequence, values: Sequence, slots: Sequence, counts: Sequence,
+    *, scale: float | None = None,
+) -> Partial:
+    """Attention of each query over its localized slots, one part per strand.
+
+    ``queries`` is ``(batch, heads, key_dim)``; ``keys`` and ``values`` are the
+    cache, ``(slots, groups, dim)``, with ``heads`` a multiple of ``groups`` and
+    both dimensions a multiple of 32. ``scale`` defaults to ``key_dim ** -0.5``.
+    """
+    heads, groups = len(queries[0]), len(keys[0])
+    key_dim, value_dim = len(keys[0][0]), len(values[0][0])
+    if heads % groups or key_dim % LANES or value_dim % LANES:
+        raise LocalizationError(
+            f"heads must be a multiple of groups, and key_dim and value_dim of {LANES}"
+        )
+    factor = single(key_dim**-0.5 if scale is None else scale)
+    by_group = [
+        ([slot[g] for slot in keys], [slot[g] for slot in values]) for g in range(groups)
+    ]
+    segments = len(counts[0]) if isinstance(counts[0], Sequence) else 1
+    parts = [([], [], []) for _ in range(segments)]
+    for row, query in enumerate(queries):
+        lengths = counts[row] if segments > 1 or isinstance(counts[row], Sequence) else [counts[row]]
+        ends = list(accumulate(lengths))
+        for segment, end in enumerate(ends):
+            chosen = slots[row][end - lengths[segment] : end]
+            states = [
+                _strand([single(q * factor) for q in query[head]],
+                        *by_group[head * groups // heads], chosen, value_dim)
+                for head in range(heads)
+            ]
+            for field, items in zip(parts[segment], zip(*states, strict=True), strict=True):
+                field.append(list(items))
+    return Partial(*([part[i] for part in parts] for i in range(3)))
+
+
+def _merge(a: tuple, b: tuple) -> tuple:
+    """Scale the partial with the smaller peak onto the other; one rounding per value."""
+    (values, weight, peak), (low_values, low_weight, low_peak) = (a, b) if a[2] >= b[2] else (b, a)
+    if low_peak == -math.inf:
+        return values, weight, peak
+    e = exp(single(low_peak - peak))
+    folded = [fma(low, e, high) for low, high in zip(low_values, values, strict=True)]
+    return folded, fma(low_weight, e, weight), peak
+
+
+def _fold(partials: Sequence[Partial]) -> list:
+    """Rows of ``(values, weight, peak)`` per head, after folding every part of every rank."""
+    sizes = {len(partial.peak) for partial in partials}
+    if len(sizes) != 1 or any(n & (n - 1) for n in (len(partials), *sizes)):
+        raise LocalizationError("partials must be a power of two of ranks with equal parts each")
+    leaves = [
+        [list(zip(*row, strict=True)) for row in zip(p.values[i], p.weight[i], p.peak[i], strict=True)]
+        for i in range(sizes.pop()) for p in partials
+    ]
+    while len(leaves) > 1:
+        half = len(leaves) // 2
+        leaves = [
+            [[_merge(a, b) for a, b in zip(*rows, strict=True)]
+             for rows in zip(leaves[i], leaves[i + half], strict=True)]
+            for i in range(half)
+        ]
+    return leaves[0]
+
+
+def fold_reference(partial: Partial) -> Partial:
+    """Fold a rank's own parts into one, so that it sends a single partial result."""
+    rows = _fold([partial])
+    return Partial(*([[[head[i] for head in row] for row in rows]] for i in range(3)))
+
+
+def combine_reference(partials: Sequence[Partial]) -> list:
+    """The attention output ``(batch, heads, value_dim)`` from one partial per rank, in rank order.
+
+    A head that no rank selected anything for is all zeros.
+    """
+    return [
+        [[single(v / weight) if weight else 0.0 for v in values] for values, weight, _ in row]
+        for row in _fold(partials)
+    ]

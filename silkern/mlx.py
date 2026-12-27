@@ -1,23 +1,37 @@
-"""Functional MLX localization, with a fused stable-compaction Metal kernel.
+"""Apple silicon backend: Metal kernels behind three functions on lazy MLX arrays.
 
-Optional dependencies are imported only when called. Outputs are new lazy MLX
-arrays: the CUDA launchers' allocation-free and graph-replay guarantees do not
-apply here. See ``docs/apple-mlx.md`` for the complete platform contract.
+MLX is imported when a function is called. Every operation names its stream, so
+MLX's process-wide default device is never read twice or changed.
 """
 
 from __future__ import annotations
 
-from functools import lru_cache
-from numbers import Integral
+import math
+from collections.abc import Sequence
+from functools import cache
+from importlib.resources import files
 from typing import TYPE_CHECKING, Any
 
-from silkern.contract import MAX_ROW_WIDTH, _validate_compact_flag, _validate_dcp_config
 from silkern.errors import LocalizationError
+from silkern.geometry import INT32_MAX, MAX_ROW_WIDTH, Geometry
+from silkern.reference import LANES, Partial
 
 if TYPE_CHECKING:
     import mlx.core as mx
 
-_INT32_MAX = 2**31 - 1
+    StreamLike = mx.Stream | mx.ThreadLocalStream | mx.Device | mx.DeviceType
+
+#: Heads one threadgroup reduces together when they share keys and values.
+_MAX_SHARED = 8
+
+_SIGNATURES = {
+    "localize": (["req_ids", "block_table", "tokens"], ["slots", "counts"]),
+    "attend": (
+        ["queries", "keys", "values", "slots", "counts", "scale"],
+        ["out_values", "out_weight", "out_peak"],
+    ),
+    "combine": (["values", "weights", "peaks"], ["out_values", "out_weight", "out_peak"]),
+}
 
 
 def _load_mlx() -> Any:
@@ -25,260 +39,242 @@ def _load_mlx() -> Any:
         import mlx.core as mx
     except Exception as exc:  # A broken installation can fail with any error type.
         raise LocalizationError(
-            "MLX is unavailable; on Apple silicon with macOS 14 or later, "
-            "install silkern[mlx] using native arm64 Python "
-            f"({type(exc).__name__}: {exc})"
+            "MLX is unavailable; install silkern[mlx] with a native arm64 Python on "
+            f"Apple silicon ({type(exc).__name__}: {exc})"
         ) from exc
     return mx
 
 
-def _validate_inputs(mx, req_ids, block_table, token_indices, block_size,
-                     dcp_size, dcp_rank, dcp_interleave, compact_valid_to_front):
-    _validate_dcp_config(dcp_size, dcp_rank, dcp_interleave)
-    _validate_compact_flag(compact_valid_to_front)
-    if not isinstance(block_size, Integral) or isinstance(block_size, bool) or block_size < 1:
-        raise LocalizationError("block_size must be a positive integer")
-    # Integral includes fixed-width NumPy scalars. Normalize before products so
-    # host-side validation itself cannot overflow and accept unsafe geometry.
-    block_size, dcp_size, dcp_rank, dcp_interleave = map(
-        int, (block_size, dcp_size, dcp_rank, dcp_interleave)
-    )
-    if block_size % dcp_interleave:
-        raise LocalizationError("block_size must be divisible by dcp_interleave")
-    if max(block_size, dcp_size, dcp_rank, dcp_interleave,
-           dcp_size * dcp_interleave) > _INT32_MAX:
-        raise LocalizationError("MLX geometry and dcp_size * dcp_interleave must fit int32")
-    for name, value, ndim in (("req_ids", req_ids, 1), ("block_table", block_table, 2),
-                              ("token_indices", token_indices, 2)):
-        if not isinstance(value, mx.array):
-            raise LocalizationError(f"{name} must be an mlx.core.array")
-        if value.dtype != mx.int32:
-            raise LocalizationError(f"{name} must have dtype int32")
-        if value.ndim != ndim or any(size < 1 for size in value.shape):
-            raise LocalizationError(f"{name} must be a nonempty {ndim}-dimensional array")
-        if value.size > _INT32_MAX:
-            raise LocalizationError(f"{name} must contain at most {_INT32_MAX} elements")
-    if req_ids.shape[0] != token_indices.shape[0]:
-        raise LocalizationError("req_ids must contain one request id per row")
-    if token_indices.shape[1] > MAX_ROW_WIDTH:
-        raise LocalizationError(f"row width exceeds the current {MAX_ROW_WIDTH}-element limit")
-    return block_size, dcp_size, dcp_rank, dcp_interleave
-
-
-# A thread processes a contiguous chunk of the selection row. SIMD scans count
-# the survivors before each chunk; eight shared totals connect the SIMD groups.
-# No atomic reservation is involved. The barrier separates tail initialization
-# from scatter, including writes by other SIMD groups in this threadgroup.
-# Array dimensions are read at run time: one compiled kernel serves every batch
-# and block-table shape, and every row width up to 256 * ITEMS.
-_METAL_SOURCE = r"""
-    const uint lane = thread_position_in_threadgroup.x;
-    const uint row = threadgroup_position_in_grid.y;
-    const uint simd_lane = lane % 32;
-    const uint simd_group = lane / 32;
-    const int width = tokens_shape[1];
-    const int requests = table_shape[0];
-    const int table_width = table_shape[1];
-    const int request = req[row];
-    const bool request_valid = request >= 0 && request < requests;
-    int values[ITEMS];
-    bool valid[ITEMS];
-    int local_count = 0;
-    for (uint i = 0; i < ITEMS; ++i) {
-        const uint col = lane * ITEMS + i;
-        bool keep = false;
-        int physical = -1;
-        if (col < width) {
-            const int token = tokens[row * width + col];
-            if (request_valid && token >= 0 && (token / INTERLEAVE) % DCP == RANK) {
-                const int local = (token / (DCP * INTERLEAVE)) * INTERLEAVE
-                                  + token % INTERLEAVE;
-                const int block = local / BLOCK;
-                if (block < table_width) {
-                    const int page = table[uint(request) * table_width + uint(block)];
-                    // Unsigned arithmetic avoids C++ signed-overflow UB. The
-                    // public value contract requires representable int32 slots.
-                    physical = as_type<int>(uint(page) * uint(BLOCK) + uint(local % BLOCK));
-                    keep = true;
-                }
-            }
-            out[row * width + col] = COMPACT ? -1 : physical;
-        }
-        values[i] = physical;
-        valid[i] = keep;
-        local_count += int(keep);
-    }
-    const int lane_prefix = simd_prefix_exclusive_sum(local_count);
-    const int simd_total = simd_sum(local_count);
-    threadgroup int totals[8];
-    if (simd_lane == 0) totals[simd_group] = simd_total;
-    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
-    int preceding = 0;
-    int total = 0;
-    for (uint g = 0; g < 8; ++g) {
-        if (g < simd_group) preceding += totals[g];
-        total += totals[g];
-    }
-    if (lane == 0) counts[row] = total;
-    if (COMPACT) {
-        int position = preceding + lane_prefix;
-        for (uint i = 0; i < ITEMS; ++i) {
-            if (valid[i]) out[row * width + uint(position++)] = values[i];
-        }
-    }
-"""
-
-
-@lru_cache(maxsize=1)
-def _metal_kernel():
-    mx = _load_mlx()
-    return mx.fast.metal_kernel(
-        name="silkern_localize_int32",
-        input_names=["req", "table", "tokens"],
-        output_names=["out", "counts"],
-        source=_METAL_SOURCE,
-        ensure_row_contiguous=True,
+@cache
+def _kernel(name: str) -> Any:
+    inputs, outputs = _SIGNATURES[name]
+    source = files("silkern") / "metal"
+    return _load_mlx().fast.metal_kernel(
+        name=f"silkern_{name}", input_names=inputs, output_names=outputs,
+        source=(source / f"{name}.metal").read_text(),
+        header=(source / "float32.metal").read_text(),
     )
 
 
-def _divmod_nonnegative(mx, s, values, divisor):
-    """Exact ``divmod`` of int32 values in ``[0, 2**31)`` by a positive int, on ``s``.
+def _stream(mx: Any, stream: StreamLike | None) -> tuple[Any, bool]:
+    """The stream to use, and whether it runs Metal."""
+    if stream is None:
+        stream = mx.default_device()
+    if isinstance(stream, (mx.Device, mx.DeviceType)):
+        stream = mx.default_stream(stream)
+    elif not isinstance(stream, (mx.Stream, mx.ThreadLocalStream)):
+        raise LocalizationError("stream must be an MLX stream or device")
+    return stream, stream.device == mx.gpu and mx.metal.is_available()
 
-    MLX 0.32.3's integer floor_divide creates part of its sign correction on
-    the default stream whatever stream it is given, and repeated chains of
-    multi-output divmod fail inside mx.compile. Division by multiplication is
-    elementwise: with l = ceil(log2(d)), n // d == (n * ceil(2**(31 + l) / d))
-    >> (31 + l), and the product stays below 2**63 (Granlund and Montgomery,
-    PLDI 1994, Theorem 4.2).
+
+def _array(mx: Any, name: str, value: Any, ndim: int, dtypes: tuple) -> tuple[int, ...]:
+    if not isinstance(value, mx.array):
+        raise LocalizationError(f"{name} must be an mlx.core.array")
+    if value.dtype not in dtypes:
+        expected = " or ".join(str(dtype).removeprefix("mlx.core.") for dtype in dtypes)
+        raise LocalizationError(f"{name} must have dtype {expected}, not {value.dtype}")
+    if value.ndim != ndim or not value.size:
+        raise LocalizationError(f"{name} must be a nonempty {ndim}-dimensional array")
+    return value.shape
+
+
+def _compose(mx: Any, s: Any, req_ids, block_table, tokens, g: Geometry) -> tuple[Any, Any]:
+    """Localization from MLX operations: the CPU path, and the baseline for the kernel.
+
+    Unsigned arithmetic makes negative tokens and request ids too large to be valid.
     """
-    if divisor == 1:  # The default interleave: skip six operations.
-        return values, mx.zeros_like(values, stream=s)
-    shift = 31 + (divisor - 1).bit_length()
-    scaled = mx.multiply(mx.astype(values, mx.int64, stream=s), -(-(1 << shift) // divisor),
-                         stream=s)
-    quotient = mx.astype(mx.right_shift(scaled, shift, stream=s), mx.int32, stream=s)
-    return quotient, mx.subtract(values, mx.multiply(quotient, divisor, stream=s), stream=s)
-
-
-def _localize_native(mx, s, req, table, tokens, block, dcp, rank, interleave, compact):
-    """Linear-work MLX baseline; scatter destinations are a unique permutation.
-
-    Every operation names the stream ``s``. Python operators and ``mx.stream``
-    would follow MLX's default device, which all threads share.
-    """
-    requests, table_width = table.shape
-    # One unsigned comparison rejects negative and too-large request ids. MLX
-    # cannot infer shapes through this View, so mx.compile(..., shapeless=True)
-    # raises on its first call instead of replaying the shapes read above.
-    request_valid = mx.less(mx.view(req, mx.uint32, stream=s), requests, stream=s)
-    safe_tokens = mx.maximum(tokens, 0, stream=s)
-    group, lane = _divmod_nonnegative(mx, s, safe_tokens, interleave)
-    period, owner = _divmod_nonnegative(mx, s, group, dcp)
-    local = mx.add(mx.multiply(period, interleave, stream=s), lane, stream=s)
-    logical_block, offset = _divmod_nonnegative(mx, s, local, block)
-    valid = mx.logical_and(
-        mx.logical_and(mx.greater_equal(tokens, 0, stream=s), mx.equal(owner, rank, stream=s),
+    requests, blocks = block_table.shape
+    batch, width = tokens.shape
+    token = mx.view(tokens, mx.uint32, stream=s)
+    row = mx.view(req_ids, mx.uint32, stream=s)
+    group = mx.floor_divide(token, g.dcp_interleave, stream=s)
+    period = mx.floor_divide(group, g.dcp_size, stream=s)
+    owner = mx.subtract(group, mx.multiply(period, g.dcp_size, stream=s), stream=s)
+    lane = mx.subtract(token, mx.multiply(group, g.dcp_interleave, stream=s), stream=s)
+    local = mx.add(mx.multiply(period, g.dcp_interleave, stream=s), lane, stream=s)
+    block = mx.floor_divide(local, g.block_size, stream=s)
+    offset = mx.subtract(local, mx.multiply(block, g.block_size, stream=s), stream=s)
+    # Clamp before the gather: masking its result would not make a bad address safe.
+    address = mx.add(
+        mx.expand_dims(mx.multiply(mx.minimum(row, requests - 1, stream=s), blocks, stream=s), 1,
                        stream=s),
-        mx.logical_and(mx.less(logical_block, table_width, stream=s),
-                       mx.expand_dims(request_valid, 1, stream=s), stream=s),
+        mx.minimum(block, blocks - 1, stream=s), stream=s,
+    )
+    physical = mx.take(mx.reshape(block_table, (-1,), stream=s), address, stream=s)
+    valid = mx.less_equal(token, INT32_MAX, stream=s)
+    for condition in (
+        mx.equal(owner, g.dcp_rank, stream=s),
+        mx.less(block, blocks, stream=s),
+        mx.expand_dims(mx.less(row, requests, stream=s), 1, stream=s),
+        mx.greater_equal(physical, 0, stream=s),
+    ):
+        valid = mx.logical_and(valid, condition, stream=s)
+    slot = mx.add(mx.multiply(physical, g.block_size, stream=s),
+                  mx.astype(offset, mx.int32, stream=s), stream=s)
+    slot = mx.where(valid, slot, -1, stream=s)
+    segment = mx.remainder(period, g.segments, stream=s)
+    # Distinct keys, so the sort is stable: by segment, then by column, dropped tokens last.
+    key = mx.add(
+        mx.multiply(mx.where(valid, segment, g.segments, stream=s), width, stream=s),
+        mx.arange(width, dtype=mx.uint32, stream=s), stream=s,
+    )
+    slots = mx.take_along_axis(slot, mx.argsort(key, axis=1, stream=s), axis=1, stream=s)
+    here = mx.logical_and(
+        mx.expand_dims(valid, 1, stream=s),
+        mx.equal(mx.expand_dims(segment, 1, stream=s),
+                 mx.reshape(mx.arange(g.segments, dtype=mx.uint32, stream=s), (1, -1, 1), stream=s),
+                 stream=s),
         stream=s,
     )
-    # Clamp before the gather, including invalid requests. Masking a result
-    # after an out-of-bounds gather would not make that access safe.
-    row_start = mx.multiply(mx.clip(req, 0, requests - 1, stream=s), table_width, stream=s)
-    addresses = mx.add(mx.expand_dims(row_start, 1, stream=s),
-                       mx.minimum(logical_block, table_width - 1, stream=s), stream=s)
-    pages = mx.take(mx.reshape(table, (-1,), stream=s), addresses, stream=s)
-    slots = mx.add(mx.multiply(pages, block, stream=s), offset, stream=s)
-    mapped = mx.where(valid, slots, -1, stream=s)
-    valid_i = mx.astype(valid, mx.int32, stream=s)
-    counts = mx.astype(mx.sum(valid_i, axis=1, stream=s), mx.int32, stream=s)
-    if not compact:
-        return mapped, counts
-    prefix = mx.subtract(mx.cumsum(valid_i, axis=1, stream=s), valid_i, stream=s)
-    columns = mx.expand_dims(mx.arange(tokens.shape[1], dtype=mx.int32, stream=s), 0, stream=s)
-    # Invalid entries go to unique tail slots, never to a valid destination.
-    tail = mx.subtract(mx.add(mx.expand_dims(counts, 1, stream=s), columns, stream=s), prefix,
-                       stream=s)
-    destinations = mx.where(valid, prefix, tail, stream=s)
-    empty = mx.full(tokens.shape, -1, dtype=mx.int32, stream=s)
-    return mx.put_along_axis(empty, destinations, mapped, axis=1, stream=s), counts
+    return slots, mx.astype(mx.sum(here, axis=2, stream=s), mx.int32, stream=s)
 
 
 def localize_mlx(
     req_ids: mx.array,
     block_table: mx.array,
-    token_indices: mx.array,
+    tokens: mx.array,
     *,
     block_size: int,
     dcp_size: int,
     dcp_rank: int,
     dcp_interleave: int = 1,
-    compact_valid_to_front: bool = True,
-    backend: str = "auto",
-    stream: mx.Stream | mx.ThreadLocalStream | mx.Device | mx.DeviceType | None = None,
+    strands: int | None = None,
+    stream: StreamLike | None = None,
 ) -> tuple[mx.array, mx.array]:
-    """Return lazy ``(out, counts)`` int32 arrays with stable localization.
+    """Slots of the selected tokens this rank stores, and how many there are.
 
-    ``auto`` uses Metal on an Apple GPU stream, otherwise native MLX operations.
-    ``metal`` requires Metal and a GPU stream; ``mlx`` uses native operations.
-    Every operation is created on the selected stream explicitly; the caller's
-    default device and streams are never changed, even temporarily.
-    ``mx.ThreadLocalStream`` resolves to the calling thread's own stream.
-    With ``backend='metal'`` and no stream, the Apple GPU is selected explicitly.
-
-    Shapes, scalar geometry, and int32 dtypes are checked without synchronization.
-    Inputs may be strided; Metal makes contiguous copies as needed. Request ids
-    outside the table produce an all-invalid row with count zero. Negative page
-    entries remain valid and are translated verbatim, as in the Python oracle.
-    Physical slots must fit signed int32; checking device values is the caller's
-    responsibility. DCP-1 bypasses compaction, matching the shared contract.
-
-    Evaluate with ``mx.eval(out, counts)`` before observing or timing results.
-    This API allocates outputs and may allocate intermediate/copy buffers.
-    ``mx.compile`` retraces, and so revalidates, for every new input shape;
-    ``mx.compile(..., shapeless=True)`` is refused on its first call.
+    ``req_ids`` ``(batch,)``, ``block_table`` ``(requests, blocks)`` and ``tokens``
+    ``(batch, width)`` are int32 arrays. Returns int32 ``(slots, counts)`` exactly
+    as :func:`silkern.localize_reference` does: ``counts`` is ``(batch,)``, or
+    ``(batch, strands // dcp_size)`` when ``strands`` is given. A GPU stream runs
+    the Metal kernel; a CPU stream composes MLX operations.
     """
-    if backend not in ("auto", "metal", "mlx"):
-        raise LocalizationError("backend must be 'auto', 'metal', or 'mlx'")
     mx = _load_mlx()
-    block_size, dcp_size, dcp_rank, dcp_interleave = _validate_inputs(
-        mx, req_ids, block_table, token_indices, block_size, dcp_size,
-        dcp_rank, dcp_interleave, compact_valid_to_front
+    geometry = Geometry.of(
+        block_size=block_size, dcp_size=dcp_size, dcp_rank=dcp_rank,
+        dcp_interleave=dcp_interleave, strands=strands,
     )
-    stream_types = (mx.Stream, mx.ThreadLocalStream)
-    if stream is not None and not isinstance(stream, (*stream_types, mx.Device, mx.DeviceType)):
-        raise LocalizationError(
-            "stream must be an MLX Stream, ThreadLocalStream, Device, or DeviceType"
+    (batch,) = _array(mx, "req_ids", req_ids, 1, (mx.int32,))
+    _array(mx, "block_table", block_table, 2, (mx.int32,))
+    rows, width = _array(mx, "tokens", tokens, 2, (mx.int32,))
+    if rows != batch:
+        raise LocalizationError("req_ids must contain one request id per row")
+    if width > MAX_ROW_WIDTH:
+        raise LocalizationError(f"row width exceeds {MAX_ROW_WIDTH}")
+    target, metal = _stream(mx, stream)
+    if metal:
+        slots, counts = _kernel("localize")(
+            inputs=[req_ids, block_table, tokens],
+            template=[
+                ("ITEMS", math.ceil(width / 256)), ("BLOCK_SIZE", geometry.block_size),
+                ("RANKS", geometry.dcp_size), ("RANK", geometry.dcp_rank),
+                ("INTERLEAVE", geometry.dcp_interleave), ("SEGMENTS", geometry.segments),
+            ],
+            grid=(256, batch, 1), threadgroup=(256, 1, 1),
+            output_shapes=[(batch, width), (batch, geometry.segments)],
+            output_dtypes=[mx.int32, mx.int32], stream=target,
         )
-    device = stream.device if isinstance(stream, stream_types) else stream
-    if device is None:
-        device = mx.gpu if backend == "metal" else mx.default_device()
-    metal_available = mx.metal.is_available()
-    use_metal = backend == "metal" or (backend == "auto" and device == mx.gpu and metal_available)
-    if use_metal and (not metal_available or device != mx.gpu):
-        raise LocalizationError("the Metal backend requires an available Apple GPU and GPU stream")
-    # MLX's default device is process-wide: selecting it with ``mx.stream`` here
-    # would race with other threads, so each operation receives this stream.
-    selected_stream = stream if isinstance(stream, stream_types) else mx.default_stream(device)
-    compact = compact_valid_to_front and dcp_size > 1
-    if not use_metal:
-        return _localize_native(mx, selected_stream, req_ids, block_table, token_indices,
-                                block_size, dcp_size, dcp_rank, dcp_interleave, compact)
-    batch, width = token_indices.shape
-    out, counts = _metal_kernel()(
-        inputs=[req_ids, block_table, token_indices],
-        # Only the per-thread chunk length and the scalar geometry specialize
-        # the kernel; batch, width, and table shape are read at run time.
-        template=[("ITEMS", (width + 255) // 256), ("BLOCK", block_size),
-                  ("DCP", dcp_size), ("RANK", dcp_rank), ("INTERLEAVE", dcp_interleave),
-                  ("COMPACT", compact)],
-        # MLX dispatch dimensions are signed 32-bit. Put rows on a
-        # separate axis so a legal batch cannot overflow batch * 256.
-        grid=(256, batch, 1),
-        threadgroup=(256, 1, 1),
-        output_shapes=[(batch, width), (batch,)],
-        output_dtypes=[mx.int32, mx.int32],
-        stream=selected_stream,
+    else:
+        slots, counts = _compose(mx, target, req_ids, block_table, tokens, geometry)
+    return slots, counts if strands is not None else mx.squeeze(counts, 1, stream=target)
+
+
+def _require_metal(mx: Any, stream: StreamLike | None) -> Any:
+    target, metal = _stream(mx, mx.gpu if stream is None and mx.metal.is_available() else stream)
+    if not metal:
+        raise LocalizationError("attention needs a Metal GPU stream; use attend_reference elsewhere")
+    return target
+
+
+def attend_mlx(
+    queries: mx.array,
+    keys: mx.array,
+    values: mx.array,
+    slots: mx.array,
+    counts: mx.array,
+    *,
+    scale: float | None = None,
+    parts: int | None = None,
+    stream: StreamLike | None = None,
+) -> Partial:
+    """Attention of each query over its localized slots, reading the cache in place.
+
+    ``queries`` is ``(batch, heads, key_dim)``. ``keys`` and ``values`` are this
+    rank's cache, ``(slots, groups, dim)``, in float16, bfloat16 or float32; heads
+    are assigned to groups in order. Both dimensions must be multiples of 32.
+    ``slots`` and ``counts`` come from :func:`localize_mlx`.
+
+    ``parts`` is how many subtrees to leave for :func:`combine_mlx`. It decides how
+    many GPU cores share one head and never changes a result.
+    """
+    mx = _load_mlx()
+    floats = (mx.float32, mx.bfloat16, mx.float16)
+    batch, heads, key_dim = _array(mx, "queries", queries, 3, floats)
+    cache_size, groups, dim = _array(mx, "keys", keys, 3, floats)
+    *same, value_dim = _array(mx, "values", values, 3, floats)
+    rows, _ = _array(mx, "slots", slots, 2, (mx.int32,))
+    if counts.ndim == 1:
+        counts = counts[:, None]
+    lengths, segments = _array(mx, "counts", counts, 2, (mx.int32,))
+    if dim != key_dim or [*same] != [cache_size, groups] or values.dtype != keys.dtype:
+        raise LocalizationError("keys and values must be one cache whose key_dim matches queries")
+    if rows != batch or lengths != batch:
+        raise LocalizationError("slots and counts must have one row per query")
+    if heads % groups or key_dim % LANES or value_dim % LANES:
+        raise LocalizationError(
+            f"heads must be a multiple of groups, and key_dim and value_dim of {LANES}"
+        )
+    parts = min(4, segments) if parts is None else parts
+    if not isinstance(parts, int) or parts < 1 or segments % parts or parts & (parts - 1):
+        raise LocalizationError(f"parts must be a power of two that divides {segments}")
+    shared = next(n for n in range(_MAX_SHARED, 0, -1) if heads // groups % n == 0)
+    strands = segments // parts
+    return Partial(*_kernel("attend")(
+        inputs=[queries, keys, values, slots, counts,
+                mx.array(key_dim**-0.5 if scale is None else scale, dtype=mx.float32)],
+        template=[
+            ("HEADS", heads), ("GROUPS", groups), ("SHARED", shared),
+            ("KEY_DIM", key_dim), ("VALUE_DIM", value_dim), ("SEGMENTS", segments),
+            ("PARTS", parts), ("MEETINGS", max(1, strands // 2)),
+        ],
+        grid=(32 * strands * parts, heads // shared, batch), threadgroup=(32 * strands, 1, 1),
+        output_shapes=[(parts, batch, heads, value_dim), (parts, batch, heads), (parts, batch, heads)],
+        output_dtypes=[mx.float32] * 3, stream=_require_metal(mx, stream),
+    ))
+
+
+def _fold(partials: Sequence[Partial], *, normalize: bool, stream: StreamLike | None) -> list:
+    mx = _load_mlx()
+    target = _require_metal(mx, stream)
+    shapes = {partial.values.shape for partial in partials}
+    if len(shapes) != 1:
+        raise LocalizationError("partials must have one shape")
+    parts, batch, heads, dim = shapes.pop()
+    leaves = parts * len(partials)
+    if leaves & (leaves - 1):
+        raise LocalizationError("partials must be a power of two of ranks with equal parts each")
+    # Part p of rank r is leaf p * ranks + r, which keeps every rank's strands in one subtree.
+    fields = [
+        field[0] if len(field) == 1 else mx.stack(field, axis=1, stream=target)
+        for field in zip(*partials, strict=True)
+    ]
+    items = batch * heads
+    return _kernel("combine")(
+        inputs=[mx.reshape(fields[0], (leaves, items, dim), stream=target),
+                mx.reshape(fields[1], (leaves, items), stream=target),
+                mx.reshape(fields[2], (leaves, items), stream=target)],
+        template=[("LEAVES", leaves), ("NORMALIZE", normalize)],
+        grid=(dim, items, 1), threadgroup=(min(dim, 256), 1, 1),
+        output_shapes=[(batch, heads, dim), (batch, heads), (batch, heads)],
+        output_dtypes=[mx.float32] * 3, stream=target,
     )
-    return out, counts
+
+
+def fold_mlx(partial: Partial, *, stream: StreamLike | None = None) -> Partial:
+    """Fold a rank's own parts into one, so that it sends a single partial result."""
+    return Partial(*(field[None] for field in _fold([partial], normalize=False, stream=stream)))
+
+
+def combine_mlx(partials: Sequence[Partial], *, stream: StreamLike | None = None) -> mx.array:
+    """The attention output ``(batch, heads, value_dim)`` from one partial per rank, in rank order."""
+    return _fold(partials, normalize=True, stream=stream)[0]

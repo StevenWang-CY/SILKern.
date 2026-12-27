@@ -1,0 +1,40 @@
+// The arithmetic of silkern/float32.py. No operation may be fused, reordered, or
+// approximated: every fma below is written out, and nothing else may become one.
+#pragma METAL fp math_mode(safe)
+#pragma METAL fp contract(off)
+
+// exp(x) for x <= 0; zero below exp(-64). exp(0) is exactly 1.
+inline float weight_of(float x) {
+    if (!(x > -64.0f)) return 0.0f;
+    const float n = rint(x * 1.44269504f);
+    const float r = fma(n, -1.42860677e-6f, fma(n, -0.693145751953125f, x));
+    float p = 0.0013814538f;
+    p = fma(p, r, 0.008368745f);
+    p = fma(p, r, 0.04166839f);
+    p = fma(p, r, 0.16666521f);
+    p = fma(p, r, 0.49999994f);
+    p = fma(p, r, 1.0f);
+    p = fma(p, r, 1.0f);
+    return as_type<float>(as_type<int>(p) + (int(n) << 23));
+}
+
+// Merging two partial results scales the one with the smaller peak onto the other.
+struct Merge {
+    bool first;
+    float scale;
+    Merge(float a, float b) : first(a >= b) {
+        const float low = first ? b : a, high = first ? a : b;
+        scale = low == -INFINITY ? 0.0f : weight_of(low - high);
+    }
+    float operator()(float a, float b) const { return first ? fma(b, scale, a) : fma(a, scale, b); }
+};
+
+// One lane's run of W channels, in the widest loads that fit it.
+template <uint W, typename T> inline void load(const device T* from, thread float* to) {
+    constexpr uint N = W % 4 == 0 ? 4 : W % 2 == 0 ? 2 : 1;
+    for (uint i = 0; i < W; i += N) {
+        if (N == 1) { to[i] = float(from[i]); continue; }
+        const vec<T, N == 1 ? 2 : N> x = *(const device packed_vec<T, N == 1 ? 2 : N>*)(from + i);
+        for (uint j = 0; j < N; ++j) to[i + j] = float(x[j]);
+    }
+}
