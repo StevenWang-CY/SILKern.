@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import socket
+import subprocess
+import sys
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -59,6 +63,29 @@ def test_python_examples_run(example) -> None:
     if "import torch" in example and (reason := cuda_unavailable()):
         pytest.skip(reason)
     exec(compile(example, "example", "exec"), {})
+
+
+@pytest.mark.mlx
+@pytest.mark.parametrize("ranks", [2, 8])
+def test_ranks_in_separate_processes_print_one_digest(tmp_path, ranks) -> None:
+    """The guide's program: every process holds its part of the cache, and a collective joins them."""
+    if not pytest.importorskip("mlx.core").metal.is_available():
+        pytest.skip("no Metal GPU")
+    program = tmp_path / "ranks.py"
+    program.write_text(next(
+        text for _, text in FENCE.findall((ROOT / "docs" / "guide.md").read_text())
+        if "mx.distributed" in text))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    launcher = Path(sys.executable).with_name("mlx.launch")
+    alone, together = (
+        subprocess.run([*launch, sys.executable, program], check=True, capture_output=True,
+                       text=True, timeout=120, env={**os.environ, "PYTHONPATH": str(ROOT)},
+                       ).stdout.split()
+        for launch in ([], [launcher, "-n", str(ranks), "-p", str(port)])
+    )
+    assert len(alone) == 1 and together == alone * ranks
 
 
 def test_the_report_quotes_the_records() -> None:

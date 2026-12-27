@@ -96,7 +96,7 @@ if mx.metal.is_available():
 | `combine` | Adds the sums of all ranks along the tree and normalizes |
 
 Each function ends in `_mlx`, `_cuda` or `_reference`. The [guide](docs/guide.md) covers CUDA
-graphs, several GPUs, streams and threads.
+graphs, several ranks, streams and threads.
 
 ## Check your machine
 

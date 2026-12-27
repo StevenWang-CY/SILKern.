@@ -133,20 +133,45 @@ graph.replay()
 
 ## Several ranks
 
-Each rank localizes against its own block table and attends to its own cache. Then one partial
-per rank has to reach whoever combines them:
+Each rank localizes against its own block table and attends to its own cache. It folds its strands
+into one partial result, gathers those of all ranks, and combines them. In this program every rank
+is a process:
 
-```text
-slots, counts = localize(..., dcp_size=ranks, dcp_rank=rank, strands=32)
-mine   = fold(attend(queries, keys, values, slots, counts))  # one partial result
-every  = all_gather(mine)                                    # ranks first, in rank order
-output = combine(every)
+```python
+import hashlib
+
+import mlx.core as mx
+
+from silkern import Partial, attend_mlx, combine_mlx, fold_mlx, localize_mlx
+
+group = mx.distributed.init()
+rank, ranks = group.rank(), group.size()
+
+mx.random.seed(0)  # Every process draws the same tokens, and keeps those its rank stores.
+keys, values = (x[rank::ranks] for x in mx.random.normal((2, 4096, 4, 64)))
+queries = mx.random.normal((2, 8, 64))
+tokens = mx.argsort(mx.random.normal((2, 4096)))[:, :1000]
+
+if mx.metal.is_available():
+    slots, counts = localize_mlx(
+        mx.array([0, 0]), mx.arange(len(keys) // 64)[None], tokens,
+        block_size=64, dcp_size=ranks, dcp_rank=rank, strands=32,
+    )
+    mine = fold_mlx(attend_mlx(queries, keys, values, slots, counts))
+    every = Partial(*(mx.distributed.all_gather(x) for x in mine))  # Ranks first, in order.
+    output = combine_mlx(every)
+    print(hashlib.sha256(memoryview(output.flatten())).hexdigest())
 ```
 
-Fold before gathering: `combine` then finds one part per rank on the first axis, in rank order, and
-takes the gathered buffer as it is. Parts that were not folded would arrive in another order and
-give other bits. Keep the buffer in float32, because rounding it to a shorter type on the wire would
-make the result depend on the number of ranks again.
+```bash
+python ranks.py                  # One rank prints the digest of its output.
+mlx.launch -n 4 python ranks.py  # Each of four ranks prints the same one.
+```
+
+On CUDA, `torch.distributed.all_gather_into_tensor` puts the ranks first in the same way. Fold
+before gathering: parts that were not folded would arrive in another order and give other bits. Keep
+the gathered buffer in float32, because rounding it to a shorter type on the wire would make the
+result depend on the number of ranks again.
 
 The strands keep the selector's order, so it has to be the same on any number of ranks. If a
 distributed selector merges its candidates differently, sort each row before localizing it.

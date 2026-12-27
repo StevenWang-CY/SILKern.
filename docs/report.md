@@ -74,7 +74,8 @@ running maximum, so nothing is read twice, and heads that share keys and values 
 **Identical bits.** The [conformance suite](../silkern/verify.py) covers nine geometries, with 1
 to 16384 selected tokens, three data types and up to 32 ranks, each with block tables of its own.
 Every slot that holds no token is NaN, so a wrong address cannot pass. An Apple M5 Max and an
-NVIDIA T4 return the reference's bits in every case.
+NVIDIA T4 return the reference's bits in every case. [Separate processes](guide.md#several-ranks)
+that gather their partial results through a collective also agree to the bit.
 
 **Generated text.** Qwen3-1.7B answers 64 problems from MATH-500 greedily, each layer attending to
 the 128 tokens with the largest attention logits. The runs share everything outside attention, so
@@ -128,8 +129,8 @@ fixing the arithmetic in the same way [[10]](#references).
   number of ranks either.
 - Apple GPUs flush subnormal numbers. Equal bits between them and other devices need nonzero inputs
   of at least 2<sup>-20</sup> in magnitude.
-- All ranks ran in turn on one GPU. A collective moves partial results without changing them, so it
-  cannot change the bits, but its time is not measured here.
+- In every measurement the ranks shared one GPU. The time of a collective between GPUs is not
+  included.
 - The T4 is older than the GPUs Triton supports officially. Run
   [`silkern-verify`](guide.md#check-your-own-machine) on yours.
 
