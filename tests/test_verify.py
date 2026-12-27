@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import random
+from unittest.mock import patch
 
 import pytest
 
-from silkern import SilkernError, conformance, conformance_mlx, verify
+from silkern import SilkernError, conformance, conformance_mlx, float32, verify
 from silkern.reference import Partial
 from silkern.verify import MATRIX, Backend, Cell
 
-CELL = Cell(width=90, strands=8)
+CELLS = (Cell(width=90, strands=8), next(c for c in MATRIX if c.heads // c.groups == 8))
 
 
 class Shuffled(Backend):
@@ -74,8 +75,28 @@ class Flaky(Backend):
         return self.seen
 
 
+class HeavyTail(Backend):
+    """Gets small weights wrong: logits have to differ by a lot to show it."""
+
+    def attend(self, *arrays, **options):
+        with patch("silkern.reference.exp", lambda x: 1.0 if -40 < x < -24 else float32.exp(x)):
+            return super().attend(*arrays, **options)
+
+
+class ManyHeads(Backend):
+    """Goes wrong only when more than four heads share their keys and values."""
+
+    def attend(self, queries, keys, *arrays, **options):
+        partial = super().attend(queries, keys, *arrays, **options)
+        if len(queries[0]) // len(keys[0]) <= 4:
+            return partial
+        return partial._replace(weight=[[[2 * w for w in row] for row in part] for part in partial.weight])
+
+
 @pytest.mark.parametrize("mutant, caught", [
     (Backend, set()),
+    (HeavyTail, {"attention"}),
+    (ManyHeads, {"attention"}),
     (Shuffled, {"localize", "attention", "degrees", "repeat"}),
     (OneStrandPerRank, {"attention", "degrees"}),
     (NeighboursFirst, {"attention", "degrees", "folded"}),
@@ -84,8 +105,8 @@ class Flaky(Backend):
     (Flaky, {"batch"}),
 ])
 def test_each_mutant_trips_its_checks(mutant, caught) -> None:
-    report = verify.run(mutant(), [CELL])
-    failed = {name for name, passed in report.cells[0].checks.items() if not passed}
+    report = verify.run(mutant(), CELLS)
+    failed = {name for cell in report.cells for name, passed in cell.checks.items() if not passed}
     assert caught <= failed and bool(report) is (not caught), report.summary()
 
 
@@ -94,7 +115,7 @@ def test_an_error_belongs_to_its_cell() -> None:
         def fold(self, partial: Partial) -> Partial:
             raise RuntimeError("lost the device")
 
-    report = verify.run(Broken(), [CELL])
+    report = verify.run(Broken(), CELLS[:1])
     assert report.cells[0].error == "RuntimeError: lost the device"
     assert "FAIL reference: RuntimeError: lost the device" in report.summary()
 

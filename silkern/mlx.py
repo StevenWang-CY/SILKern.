@@ -13,7 +13,7 @@ from importlib.resources import files
 from typing import TYPE_CHECKING, Any
 
 from silkern.errors import SilkernError
-from silkern.geometry import INT32_MAX, MAX_ROW_WIDTH, Geometry
+from silkern.geometry import INT32_MAX, MAX_ROW_WIDTH, Geometry, integer
 from silkern.reference import LANES, Partial
 
 if TYPE_CHECKING:
@@ -23,7 +23,9 @@ if TYPE_CHECKING:
 
 #: Heads one threadgroup reduces together when they share keys and values.
 _MAX_SHARED = 8
-#: Threadgroup memory of an Apple GPU; the strands of one part meet there.
+#: The strands of one part share a threadgroup. Eight of them are 256 threads, which every
+#: Apple GPU accepts even for a large kernel, and they meet in its threadgroup memory.
+_MAX_MEETING = 8
 _THREADGROUP_BYTES = 32768
 
 _SIGNATURES = {
@@ -81,7 +83,7 @@ def _array(mx: Any, name: str, value: Any, ndim: int, dtypes: tuple) -> tuple[in
 
 
 def _compose(mx: Any, s: Any, req_ids, block_table, tokens, g: Geometry) -> tuple[Any, Any]:
-    """Localization from MLX operations: the CPU path, and the baseline for the kernel.
+    """Localization from MLX operations, for a CPU stream.
 
     Unsigned arithmetic makes negative tokens and request ids too large to be valid.
     """
@@ -170,7 +172,7 @@ def localize_mlx(
         mx.view(x, mx.int32, stream=target) for x in (req_ids, block_table, tokens))
     if metal:
         slots, counts = _kernel("localize")(
-            # The split is data, not code: no rank or degree compiles a kernel of its own.
+            # Data, not code: another rank or block size compiles no other kernel.
             inputs=[req_ids, block_table, tokens, mx.array([
                 geometry.block_size, geometry.dcp_size, geometry.dcp_rank, geometry.dcp_interleave,
             ])],
@@ -231,11 +233,14 @@ def attend_mlx(
         raise SilkernError(
             f"heads must be a multiple of groups, and key_dim and value_dim of {LANES}"
         )
-    least = 1
-    while segments // least // 2 * (4 * value_dim + 8) > _THREADGROUP_BYTES:
+    message = 4 * value_dim + 8  # what one strand hands to another, in bytes
+    if message > _THREADGROUP_BYTES:
+        raise SilkernError("value_dim must be at most 8160")
+    least = max(1, segments // _MAX_MEETING)
+    while segments // least // 2 * message > _THREADGROUP_BYTES:
         least *= 2
-    parts = min(max(4, least), segments) if parts is None else parts
-    if not isinstance(parts, int) or not least <= parts <= segments or parts & (parts - 1):
+    parts = integer("parts", min(max(4, least), segments) if parts is None else parts)
+    if not least <= parts <= segments or parts & (parts - 1):
         raise SilkernError(f"parts must be a power of two from {least} to {segments}")
     shared = next(n for n in range(_MAX_SHARED, 0, -1) if heads // groups % n == 0)
     strands = segments // parts
@@ -250,13 +255,22 @@ def attend_mlx(
     ))
 
 
-def _fold(partials: Sequence[Partial], *, normalize: bool, stream: StreamLike | None) -> list:
+def _fold(
+    partials: Partial | Sequence[Partial], *, normalize: bool, stream: StreamLike | None
+) -> list:
     mx = _load_mlx()
     target = _require_metal(mx, stream)
-    shapes = {partial.values.shape for partial in partials}
+    partials = [partials] if isinstance(partials, Partial) else partials
+    shapes = {
+        tuple(_array(mx, name, field, ndim, (mx.float32,))
+              for name, field, ndim in zip(Partial._fields, partial, (4, 3, 3), strict=True))
+        for partial in partials
+    }
     if len(shapes) != 1:
         raise SilkernError("partials must have one shape")
-    parts, batch, heads, dim = shapes.pop()
+    (parts, batch, heads, dim), *others = shapes.pop()
+    if others != [(parts, batch, heads)] * 2:
+        raise SilkernError("weight and peak must have the shape of values without channels")
     leaves = parts * len(partials)
     if leaves & (leaves - 1):
         raise SilkernError("partials must be a power of two of ranks with equal parts each")
@@ -279,9 +293,14 @@ def _fold(partials: Sequence[Partial], *, normalize: bool, stream: StreamLike | 
 
 def fold_mlx(partial: Partial, *, stream: StreamLike | None = None) -> Partial:
     """Fold a rank's own parts into one, so that it sends a single partial result."""
-    return Partial(*_fold([partial], normalize=False, stream=stream))
+    return Partial(*_fold(partial, normalize=False, stream=stream))
 
 
-def combine_mlx(partials: Sequence[Partial], *, stream: StreamLike | None = None) -> mx.array:
-    """The attention output ``(batch, heads, value_dim)`` from one partial per rank, in rank order."""
+def combine_mlx(
+    partials: Partial | Sequence[Partial], *, stream: StreamLike | None = None
+) -> mx.array:
+    """The attention output ``(batch, heads, value_dim)`` from one partial per rank, in rank order.
+
+    Folded partials that were gathered into one, ranks first, are passed as that one.
+    """
     return _fold(partials, normalize=True, stream=stream)[0]

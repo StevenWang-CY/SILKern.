@@ -28,7 +28,7 @@ from numbers import Integral
 from typing import Any, NamedTuple
 
 from silkern.errors import SilkernError
-from silkern.float32 import exp, fma, single
+from silkern.float32 import exp, fma, settle, single
 from silkern.geometry import MAX_ROW_WIDTH, Geometry
 
 #: Partial sums a dot product is split into; the width of a SIMD group or warp.
@@ -41,7 +41,9 @@ class Partial(NamedTuple):
     """Attention over some of the strands, before normalization.
 
     The leading axis of each field holds ``parts`` subtrees that are still to be
-    folded together. Part ``p`` covers every strand ``s`` with ``s % parts == p``.
+    folded together. Part ``p`` covers every segment ``s`` of the localized rows with
+    ``s % parts == p``. A field gathered from several ranks holds them on that axis, one
+    folded part each, in rank order.
     """
 
     #: Weighted values, ``(parts, batch, heads, value_dim)``.
@@ -146,7 +148,7 @@ def _strand(
         top = max(peak, *(logit for logit in logits if logit == logit), -math.inf)
         weights = [exp(single(logit - top)) for logit in logits]
         rescale, peak = exp(single(peak - top)), top
-        total = [single(v * rescale) for v in total]
+        total = [settle(single(v * rescale)) for v in total]
         for slot, w in zip(chunk, weights, strict=True):
             total = [fma(w, v, t) for v, t in zip(values[slot], total, strict=True)]
         added = 0.0
@@ -196,15 +198,14 @@ def attend_reference(
 def _merge(a: tuple, b: tuple) -> tuple:
     """Scale the partial with the smaller peak onto the other; one rounding per value."""
     (values, weight, peak), (low_values, low_weight, low_peak) = (a, b) if a[2] >= b[2] else (b, a)
-    if low_peak == -math.inf:
-        return values, weight, peak
-    e = exp(single(low_peak - peak))
-    folded = [fma(low, e, high) for low, high in zip(low_values, values, strict=True)]
+    e = 0.0 if low_peak == -math.inf else exp(single(low_peak - peak))  # Nothing selected.
+    folded = [settle(fma(low, e, high)) for low, high in zip(low_values, values, strict=True)]
     return folded, fma(low_weight, e, weight), peak
 
 
-def _fold(partials: Sequence[Partial]) -> list:
+def _fold(partials: Partial | Sequence[Partial]) -> list:
     """Rows of ``(values, weight, peak)`` per head, after folding every part of every rank."""
+    partials = [partials] if isinstance(partials, Partial) else partials
     sizes = {len(partial.peak) for partial in partials}
     if len(sizes) != 1 or any(n & (n - 1) for n in (len(partials), *sizes)):
         raise SilkernError("partials must be a power of two of ranks with equal parts each")
@@ -224,16 +225,17 @@ def _fold(partials: Sequence[Partial]) -> list:
 
 def fold_reference(partial: Partial) -> Partial:
     """Fold a rank's own parts into one, so that it sends a single partial result."""
-    rows = _fold([partial])
+    rows = _fold(partial)
     return Partial(*([[[head[i] for head in row] for row in rows]] for i in range(3)))
 
 
-def combine_reference(partials: Sequence[Partial]) -> list:
+def combine_reference(partials: Partial | Sequence[Partial]) -> list:
     """The attention output ``(batch, heads, value_dim)`` from one partial per rank, in rank order.
 
-    A head that no rank selected anything for is all zeros.
+    Folded partials that were gathered into one, ranks first, are passed as that one. A
+    head that no rank selected anything for is all zeros.
     """
     return [
-        [[single(v / weight) if weight else 0.0 for v in values] for values, weight, _ in row]
+        [[single(settle(v) / weight) if weight else 0.0 for v in values] for values, weight, _ in row]
         for row in _fold(partials)
     ]

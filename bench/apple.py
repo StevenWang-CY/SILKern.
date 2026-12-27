@@ -98,7 +98,7 @@ def localization(batch: int, width: int, rounds: int, ranks: int = 2) -> dict:
 
 def layer(batch: int, heads: int, groups: int, dim: int, width: int, dtype: mx.Dtype,
           rounds: int) -> dict:
-    """A selected-attention layer on one rank: SILKern against gathering and MLX attention."""
+    """A sparse-attention layer on one rank: SILKern against gathering and MLX attention."""
     keys = mx.random.split(mx.random.key(0), 4 + batch)
     k_cache, v_cache = (mx.random.normal((TOKENS, groups, dim), key=k).astype(dtype) for k in keys[:2])
     queries = mx.random.normal((batch, heads, dim), key=keys[2])

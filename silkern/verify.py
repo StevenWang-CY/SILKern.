@@ -5,8 +5,8 @@ over every degree of parallelism the strands allow. A degree gets its own block
 tables and its own physical layout, and every slot that holds no token is NaN, so
 a wrong address cannot go unnoticed. The checks are equalities, not tolerances:
 
-``localize``   slots and counts equal the oracle's, on every rank of every degree
-``attention``  the output has the oracle's bits
+``localize``   slots and counts equal the reference's, on every rank of every degree
+``attention``  the output has the reference's bits
 ``degrees``    the output has the same bits at every degree
 ``folded``     so it has when each rank folds its own parts before sending them
 ``batch``      each row alone gives the bits it gives inside the batch
@@ -60,7 +60,7 @@ class Cell:
 MATRIX = (
     Cell(width=1, strands=1),
     Cell(width=7, strands=8, heads=4, groups=2, value_dim=64),
-    Cell(width=33, block_size=8, interleave=4, strands=4, key_dim=64),
+    Cell(width=33, block_size=8, interleave=4, strands=4, heads=8, key_dim=64),
     Cell(width=255, block_size=32, strands=16, heads=3, dtype="bfloat16"),
     Cell(width=257, block_size=64, interleave=2, heads=8, groups=2, dtype="float16"),
     Cell(width=600, block_size=64, key_dim=128, value_dim=96, dtype="bfloat16"),
@@ -117,7 +117,7 @@ class Report:
 
 
 class Backend:
-    """What the engine needs from a backend. This one is the oracle itself.
+    """What the engine needs from a backend. This one is the reference itself.
 
     ``array`` puts nested lists on the device, and ``layout=1`` in a different memory
     layout holding the same values. The other methods take and return device arrays.
@@ -165,10 +165,12 @@ class Fixture:
         if cell.batch > 1:  # The last row routes nowhere: no survivors, all zeros.
             self.req_ids[-1] = self.REQUESTS
         self.queries = self._floats(cell.batch, cell.heads, cell.key_dim, full=True)
+        for row, heads in enumerate(self.queries):  # Every other head is sharp: most weights vanish.
+            heads[row % 2 :: 2] = [[16 * x for x in query] for query in heads[row % 2 :: 2]]
         full = cell.dtype == "float32"
         self.keys = [self._floats(self.length, cell.groups, cell.key_dim, full=full)
                      for _ in range(self.REQUESTS)]
-        self.values = [self._floats(self.length, cell.groups, cell.value_dim, full=full)
+        self.values = [self._floats(self.length, cell.groups, cell.value_dim, full=full, zeros=0.1)
                        for _ in range(self.REQUESTS)]
 
     def _selection(self) -> list[int]:
@@ -179,12 +181,13 @@ class Fixture:
             for _ in range(self.cell.width)
         ]
 
-    def _floats(self, rows: int, middle: int, dim: int, *, full: bool) -> list:
+    def _floats(self, rows: int, middle: int, dim: int, *, full: bool, zeros: float = 0.0) -> list:
         """Random values: 24-bit significands, or 8-bit ones that every cache dtype can hold."""
-        draw = (
-            (lambda: single(self.rng.gauss(0.0, 1.5))) if full
-            else (lambda: self.rng.randrange(-255, 256) / 64)
-        )
+        def draw() -> float:
+            if self.rng.random() < zeros:
+                return 0.0
+            return single(self.rng.gauss(0.0, 1.5)) if full else self.rng.randrange(-255, 256) / 64
+
         return [[[draw() for _ in range(dim)] for _ in range(middle)] for _ in range(rows)]
 
     def split(self, degree: int, rank: int) -> tuple[list, list, list]:
@@ -225,7 +228,7 @@ def _run(backend: Backend, cell: Cell, seed: int) -> CellReport:
 
 def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
     cell = fixture.cell
-    oracle = Backend()
+    correct = Backend()
     checks = dict.fromkeys(CHECKS if backend.attention else ("localize", "repeat"), True)
     want: list | None = None
     first: list | None = None
@@ -237,7 +240,7 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
                 block_size=cell.block_size, dcp_size=degree, dcp_rank=rank,
                 dcp_interleave=cell.interleave, strands=cell.strands,
             )
-            expected = oracle.localize(fixture.req_ids, table, fixture.tokens, **geometry)
+            expected = correct.localize(fixture.req_ids, table, fixture.tokens, **geometry)
             for layout in (0, 1):
                 slots, counts = backend.localize(
                     *(backend.array(x, layout=layout) for x in (fixture.req_ids, table, fixture.tokens)),
@@ -250,7 +253,7 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
                         (fixture.queries, "float32"), (keys, cell.dtype), (values, cell.dtype))]
                     (again if layout else partials).append(backend.attend(*floats, slots, counts))
             if degree == 1 and backend.attention:
-                want = oracle.combine([oracle.attend(fixture.queries, keys, values, *expected)])
+                want = correct.combine([correct.attend(fixture.queries, keys, values, *expected)])
                 checks["batch"] = _rows_alone(backend, fixture, floats, slots, counts, want)
         if not backend.attention:
             continue
@@ -391,7 +394,7 @@ class CUDABackend(Backend):
                 [reference.attend_reference(each.queries, keys, values, *chosen)]))
         bound = [x.clone() for x in staged[1]]
         part = (cell.strands, cell.batch, cell.heads)
-        tile = self.tile_size or 1024
+        tile = self.tile_size or self.api.DEFAULT_TILE
         shapes = [
             ((cell.batch, cell.width), torch.int32), ((cell.batch, cell.strands), torch.int32),
             (self.api.workspace_shape(cell.batch, cell.width, cell.strands, tile), torch.int32),

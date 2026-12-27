@@ -3,9 +3,12 @@
 #pragma METAL fp math_mode(safe)
 #pragma METAL fp contract(off)
 
-// exp(x) for x <= 0; zero from exp(-64) down, exactly 1 at 0, and NaN for NaN.
+// x, or zero below 2^-100: this GPU flushes subnormal numbers, so none may arise.
+inline float settle(float x) { return fabs(x) < 7.88860905e-31f ? 0.0f : x; }
+
+// exp(x) for x <= 0; zero from exp(-40) down, exactly 1 at 0, and NaN for NaN.
 inline float weight_of(float x) {
-    if (x <= -64.0f || isnan(x)) return isnan(x) ? x : 0.0f;
+    if (x <= -40.0f || isnan(x)) return isnan(x) ? x : 0.0f;
     const float n = fma(x, 1.44269504f, 12582912.0f) - 12582912.0f;  // nearest integer
     const float r = fma(n, -1.42860677e-6f, fma(n, -0.693145751953125f, x));
     float p = 0.0013814538f;

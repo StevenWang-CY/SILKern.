@@ -1,4 +1,4 @@
-"""The oracle's arithmetic, against exact rational numbers."""
+"""The reference's arithmetic, against exact rational numbers."""
 
 from __future__ import annotations
 

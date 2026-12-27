@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from silkern.errors import SilkernError
-from silkern.geometry import MAX_ROW_WIDTH, Geometry
+from silkern.geometry import MAX_ROW_WIDTH, Geometry, integer
 from silkern.reference import LANES, Partial
 
 if TYPE_CHECKING:
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 #: Widest row one program localizes; wider rows, or an explicit ``tile_size``, use three launches.
 ROW_PROGRAM = 4096
 TILE_SIZES = (64, 128, 256, 512, 1024, 2048, 4096)
+DEFAULT_TILE = 1024
 #: Launch options of the float kernels. They leave nothing to fuse; this forbids it as well.
 _EXACT = {"num_warps": 4, "enable_fp_fusion": False}
 
@@ -53,13 +54,17 @@ if triton is not None:
     @triton.jit
     def _ones(segment, here):
         """1 in the 16-bit field of a column's segment: four counters travel in one int64."""
-        return tl.where(here, 1, 0).to(tl.int64) << (16 * (segment % 4)).to(tl.int64)
+        return tl.where(here, 1, 0).to(tl.int64) << (16 * (segment & 3)).to(tl.int64)
 
     @triton.jit
     def _field(packed, index):
-        return ((packed >> (16 * (index % 4)).to(tl.int64)) & 0xFFFF).to(tl.int32)
+        return ((packed >> (16 * (index & 3)).to(tl.int64)) & 0xFFFF).to(tl.int32)
 
-    @triton.jit
+    # Triton compiles a kernel again when an integer becomes 1 or a multiple of 16. These
+    # change while a server runs, so they must not.
+    _varying = triton.jit(do_not_specialize=["requests", "blocks"])
+
+    @_varying
     def _localize_rows(req_ids, table, tokens, slots, counts, width, requests, blocks, rank,
                        COLUMNS: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
                        INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
@@ -88,7 +93,7 @@ if triton is not None:
         tl.store(slots + row * width + position, slot, mask=valid)
         tl.store(slots + row * width + column, -1, mask=inside & (column >= kept))
 
-    @triton.jit
+    @_varying
     def _count_tiles(req_ids, table, tokens, offsets, width, requests, blocks, rank, tiles,
                      TILE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
                      INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
@@ -119,7 +124,7 @@ if triton is not None:
             tl.store(counts + row * SEGMENTS + s,
                      tl.sum(tl.where(entry // tiles == s, count, 0), axis=0))
 
-    @triton.jit
+    @_varying
     def _scatter_tiles(req_ids, table, tokens, slots, offsets, width, requests, blocks, rank, tiles,
                        TILE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
                        INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
@@ -140,6 +145,11 @@ if triton is not None:
         tl.store(slots + row * width + column, -1, mask=(column < width) & (column >= kept))
 
     @triton.jit
+    def _settle(x):
+        """silkern.float32.settle: tiny values become zero."""
+        return tl.where(tl.abs(x) < 7.888609052210118e-31, 0.0, x)
+
+    @triton.jit
     def _weight_of(x):
         """silkern.float32.exp, operation for operation."""
         n = tl.fma(x, 1.44269504, 12582912.0) - 12582912.0
@@ -151,7 +161,7 @@ if triton is not None:
         p = tl.fma(p, r, 1.0)
         p = tl.fma(p, r, 1.0)
         bits = p.to(tl.int32, bitcast=True) + (n.to(tl.int32) << 23)
-        weight = tl.where(x <= -64.0, 0.0, bits.to(tl.float32, bitcast=True))
+        weight = tl.where(x <= -40.0, 0.0, bits.to(tl.float32, bitcast=True))
         return tl.where(x != x, x, weight)
 
     @triton.jit
@@ -197,7 +207,7 @@ if triton is not None:
             logits = tl.where(inside[None, :], _fold_lanes(sums, SHARED, CHUNK), float("-inf"))
             top = tl.maximum(peak, tl.max(logits, axis=1))
             share, rescale = _weight_of(logits - top[:, None]), _weight_of(peak - top)
-            total = total * rescale[:, None]
+            total = _settle(total * rescale[:, None])
             added = tl.zeros([SHARED], dtype=tl.float32)
             for t in tl.static_range(CHUNK):
                 w = tl.sum(tl.where(member[None, :] == t, share, 0.0), axis=1)  # One term.
@@ -217,7 +227,7 @@ if triton is not None:
         tl.store(out_weight + item, weight)
         tl.store(out_peak + item, peak)
 
-    @triton.jit
+    @triton.jit(do_not_specialize=["items"])
     def _combine(values, weights, peaks, out_values, out_weight, out_peak, items,
                  DIM: tl.constexpr, CHANNELS: tl.constexpr, LEAVES: tl.constexpr,
                  LEVELS: tl.constexpr, NORMALIZE: tl.constexpr):
@@ -237,14 +247,16 @@ if triton is not None:
             first = pa >= pb
             low, high = tl.where(first, pb, pa), tl.where(first, pa, pb)
             e = tl.where(low == float("-inf"), 0.0, _weight_of(low - high))
-            total = tl.where(first[:, None], tl.fma(b, e[:, None], a), tl.fma(a, e[:, None], b))
+            total = _settle(
+                tl.where(first[:, None], tl.fma(b, e[:, None], a), tl.fma(a, e[:, None], b)))
             weight = tl.where(first, tl.fma(wb, e, wa), tl.fma(wa, e, wb))
             peak = high
         total = tl.reshape(total, (CHANNELS,))
         weight, peak = tl.sum(weight, axis=0), tl.max(peak, axis=0)  # One element each.
         if NORMALIZE:
             safe = tl.where(weight == 0.0, 1.0, weight)
-            total = tl.where(weight == 0.0, 0.0, tl.fdiv(total, safe, ieee_rounding=True))
+            total = tl.where(
+                weight == 0.0, 0.0, tl.fdiv(_settle(total), safe, ieee_rounding=True))
         else:
             tl.store(out_weight + item, weight)
             tl.store(out_peak + item, peak)
@@ -303,7 +315,9 @@ def _same_device(tensors: Sequence) -> Any:
     return devices.pop()
 
 
-def workspace_shape(batch: int, width: int, segments: int, tile_size: int) -> tuple[int, int]:
+def workspace_shape(
+    batch: int, width: int, segments: int, tile_size: int = DEFAULT_TILE
+) -> tuple[int, int]:
     """Shape of the int32 scratch buffer that tiled localization needs."""
     return batch, segments * math.ceil(width / tile_size) + 1
 
@@ -327,8 +341,9 @@ def localize_cuda(
     Takes contiguous int32 CUDA tensors and returns int32 ``(slots, counts)`` exactly as
     :func:`silkern.localize_reference` does. Rows up to 4096 wide take one launch with
     one program per row. Wider rows, or any row when ``tile_size`` is given, are counted,
-    scanned and scattered tile by tile, which needs a ``workspace``; see
-    :func:`workspace_shape`. ``out`` and ``workspace`` are allocated when omitted.
+    scanned and scattered in tiles of ``tile_size`` columns, 1024 by default. That needs a
+    ``workspace``; see :func:`workspace_shape`. ``out`` and ``workspace`` are allocated
+    when omitted.
     """
     torch = _load_torch()
     geometry = Geometry.of(
@@ -341,7 +356,8 @@ def localize_cuda(
     requests, blocks = _tensor(torch, "block_table", block_table, (None, None), int32)
     if width > MAX_ROW_WIDTH:
         raise SilkernError(f"row width exceeds {MAX_ROW_WIDTH}")
-    if tile_size is not None and tile_size not in TILE_SIZES:
+    tile = DEFAULT_TILE if tile_size is None else integer("tile_size", tile_size)
+    if tile not in TILE_SIZES:
         raise SilkernError(f"tile_size must be one of {TILE_SIZES}")
     inputs = (req_ids, block_table, tokens)
     segments = geometry.segments
@@ -358,21 +374,22 @@ def localize_cuda(
                 req_ids, block_table, tokens, slots, counts, width, requests, blocks, geometry.dcp_rank,
                 COLUMNS=triton.next_power_of_2(width), num_warps=8, **constants)
             return slots, counts
-        tile = tile_size or 1024
         shape = workspace_shape(batch, width, segments, tile)
         tiles = (shape[1] - 1) // segments
         (offsets,) = _buffers(
             torch, None if workspace is None else [workspace], tokens, (*inputs, slots, counts),
             workspace=shape)
+        _same_device((tokens, offsets))
         shared = dict(TILE=tile, num_warps=4, **constants)
         _count_tiles[(batch, tiles)](
-            req_ids, block_table, tokens, offsets, width, requests, blocks, geometry.dcp_rank, tiles, **shared)
+            req_ids, block_table, tokens, offsets, width, requests, blocks, geometry.dcp_rank,
+            tiles, **shared)
         _scan_tiles[(batch,)](
             offsets, counts, tiles, ENTRIES=triton.next_power_of_2(segments * tiles),
             SEGMENTS=segments, num_warps=4)
         _scatter_tiles[(batch, tiles)](
-            req_ids, block_table, tokens, slots, offsets, width, requests, blocks, geometry.dcp_rank, tiles,
-            **shared)
+            req_ids, block_table, tokens, slots, offsets, width, requests, blocks,
+            geometry.dcp_rank, tiles, **shared)
     return slots, counts
 
 
@@ -418,8 +435,11 @@ def attend_cuda(
     return Partial(*partial)
 
 
-def _fold(partials: Sequence[Partial], out: Sequence | None, *, normalize: bool) -> list:
+def _fold(
+    partials: Partial | Sequence[Partial], out: Sequence | None, *, normalize: bool
+) -> list:
     torch = _load_torch()
+    partials = [partials] if isinstance(partials, Partial) else partials
     shapes = {tuple(partial.values.shape) for partial in partials}
     if len(shapes) != 1:
         raise SilkernError("partials must have one shape")
@@ -452,13 +472,13 @@ def _fold(partials: Sequence[Partial], out: Sequence | None, *, normalize: bool)
 
 def fold_cuda(partial: Partial, *, out: Partial | None = None) -> Partial:
     """Fold a rank's own parts into one, so that it sends a single partial result."""
-    return Partial(*_fold([partial], out, normalize=False))
+    return Partial(*_fold(partial, out, normalize=False))
 
 
-def combine_cuda(partials: Sequence[Partial], *, out: Tensor | None = None) -> Tensor:
+def combine_cuda(partials: Partial | Sequence[Partial], *, out: Tensor | None = None) -> Tensor:
     """The attention output ``(batch, heads, value_dim)`` from one partial per rank, in rank order.
 
-    Folded partials gathered into one buffer, ranks first, can be passed as a single
-    partial; that is also the form that allocates nothing.
+    Folded partials that were gathered into one, ranks first, are passed as that one. Only
+    this form allocates nothing.
     """
     return _fold(partials, None if out is None else [out], normalize=True)[0]

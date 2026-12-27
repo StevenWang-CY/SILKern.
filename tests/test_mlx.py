@@ -122,7 +122,7 @@ def test_a_large_batch_fits_the_dispatch_grid() -> None:
 
 
 @metal
-@pytest.mark.parametrize("parts", [1, 2, 8])
+@pytest.mark.parametrize("parts", [8, 16, 32])
 def test_parts_change_where_strands_meet_and_nothing_else(parts) -> None:
     key = mx.random.key(3)
     queries, keys, values = (
@@ -145,8 +145,13 @@ def test_wide_values_get_the_parts_they_need() -> None:
                                  dcp_size=1, dcp_rank=0, strands=32)
     inputs = cache[:1], cache, cache, slots, counts
     assert mx.array_equal(combine_mlx([attend_mlx(*inputs, scale=0.0)]), cache[:1]).item()
-    with pytest.raises(SilkernError, match="from 8 to 32"):
-        attend_mlx(*inputs, parts=4)
+    assert attend_mlx(*inputs, parts=pytest.importorskip("numpy").int64(16)).peak.shape == (16, 1, 1)
+    for parts, message in ((4, "from 8 to 32"), (24, "power of two"), (4.0, "integer")):
+        with pytest.raises(SilkernError, match=message):
+            attend_mlx(*inputs, parts=parts)
+    wide = mx.ones((8, 1, 8192))
+    with pytest.raises(SilkernError, match="at most 8160"):
+        attend_mlx(inputs[0], cache, wide, slots, counts)
 
 
 @metal
@@ -193,7 +198,18 @@ def test_malformed_attention_inputs_are_refused(change) -> None:
         attend_mlx(**{**good, **change})
 
 
-def test_attention_on_a_cpu_stream_points_to_the_oracle() -> None:
+@metal
+def test_malformed_partials_are_refused() -> None:
+    values, weight = mx.zeros((2, 1, 2, 32)), mx.zeros((2, 1, 2))
+    good = Partial(values, weight, weight)
+    assert mx.array_equal(combine_mlx(good), combine_mlx([good])).item()
+    for bad in (good._replace(values=values.astype(mx.bfloat16)), good._replace(peak=weight[:1]),
+                good._replace(weight=values), Partial(values[:1], weight[:1], weight[:1])):
+        with pytest.raises(SilkernError):
+            combine_mlx([good, bad])
+
+
+def test_attention_on_a_cpu_stream_points_to_the_reference() -> None:
     zeros = mx.zeros((1, 1, 32))
     with pytest.raises(SilkernError, match="attend_reference"):
         attend_mlx(zeros, zeros, zeros, mx.array([[0]]), mx.array([1]), stream=mx.cpu)

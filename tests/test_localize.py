@@ -135,6 +135,6 @@ def test_bad_geometry_is_named(backend, change, message) -> None:
     ([0, 0], [[1]], [[0]]), ([0], [], [[0]]), ([0], [[1]], [[]]), ([0], [[1], [1, 2]], [[0]]),
     ([0], [[1]], [[0.0]]), ([0], [[True]], [[0]]), ([0], 5, [[0]]), ([0], [[1]], [[0] * (MAX_ROW_WIDTH + 1)]),
 ])
-def test_oracle_rejects_malformed_inputs(inputs) -> None:
+def test_the_reference_rejects_malformed_inputs(inputs) -> None:
     with pytest.raises(SilkernError):
         localize_reference(*inputs, block_size=4, dcp_size=2, dcp_rank=0)

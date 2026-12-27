@@ -10,6 +10,7 @@ back, so the figures are device time per launch, not latency of a single call.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import statistics
 from collections.abc import Callable
@@ -61,13 +62,15 @@ def captured(launch: Callable[[], object]) -> torch.cuda.CUDAGraph:
         launch()
     torch.cuda.synchronize()
     graph = torch.cuda.CUDAGraph()
+    gc.disable()  # Freeing any loaded Triton kernel would invalidate the capture.
     with torch.cuda.graph(graph):
         launch()
+    gc.enable()
     return graph
 
 
 def measure(arms: dict[str, Callable], *, blocks: int = 11, replays: int = 200) -> dict:
-    """Median and range of microseconds per launch, over blocks of graph replays."""
+    """Microseconds per launch, in the fastest and the median of several blocks of replays."""
     graphs = {name: captured(launch) for name, launch in arms.items()}
     samples: dict[str, list[float]] = {name: [] for name in arms}
     names = list(arms)
@@ -81,8 +84,7 @@ def measure(arms: dict[str, Callable], *, blocks: int = 11, replays: int = 200) 
             torch.cuda.synchronize()
             if block:
                 samples[name].append(start.elapsed_time(end) * 1e3 / replays)
-    return {name: {"us": statistics.median(x), "min_us": min(x), "max_us": max(x)}
-            for name, x in samples.items()}
+    return {name: {"us": min(x), "median_us": statistics.median(x)} for name, x in samples.items()}
 
 
 def localization(batch: int, width: int, ranks: int = 2) -> dict:
@@ -119,7 +121,7 @@ def localization(batch: int, width: int, ranks: int = 2) -> dict:
 
 
 def layer(batch: int, heads: int, groups: int, dim: int, width: int, dtype: torch.dtype) -> dict:
-    """A selected-attention layer on one rank: SILKern against gathering and PyTorch attention."""
+    """A sparse-attention layer on one rank: SILKern against gathering and PyTorch attention."""
     generator = torch.Generator("cuda").manual_seed(0)
     blocks = TOKENS // BLOCK_SIZE
 
@@ -181,7 +183,7 @@ def main() -> None:
     }
     for section in ("localization", "layer"):
         for row in report[section]:
-            timings = "  ".join(f"{k} {v['us']:.1f}" for k, v in row["arms"].items())
+            timings = "  ".join(f"{k} {v['us']:.1f} ({v['median_us']:.1f})" for k, v in row["arms"].items())
             print(f"{section}: batch {row['batch']}, width {row['width']}"
                   f"{', ' + row['dtype'] if 'dtype' in row else ''}: {timings} us"
                   + (f"; atomic orders {row['atomic_orders_in_20_calls']}/20"

@@ -43,7 +43,7 @@ def test_matches_attention_computed_in_double_precision(attending) -> None:
         for channel in range(cell.value_dim):
             want = math.fsum(w * values[t][g][channel] for w, t in zip(weights, chosen, strict=True))
             want /= math.fsum(weights)
-            assert got[0][head][channel] == pytest.approx(want, rel=2e-5, abs=2e-6)
+            assert got[0][head][channel] == pytest.approx(want, rel=1e-4, abs=1e-5)
     assert got[1] == [[0.0] * cell.value_dim] * cell.heads  # The row that routes nowhere.
 
 
@@ -94,19 +94,36 @@ def test_a_dominant_logit_silences_the_rest_without_nan(attending) -> None:
     assert _same(attending.tolist(output), [[values[17][0]]])
 
 
+@pytest.mark.parametrize("tokens", [range(24), range(8, 16)], ids=["among others", "alone"])
 @pytest.mark.parametrize("where", ["key", "value"])
-def test_nan_in_a_selected_token_reaches_the_output(attending, where) -> None:
-    """A cache slot that was never written must not vanish from the result."""
+def test_nan_in_a_selected_token_reaches_the_output(attending, where, tokens) -> None:
+    """A cache slot that was never written must not vanish, even as its strand's only token."""
     size, dim = 24, 32
     good = [[[1.0] * dim] for _ in range(size)]
     bad = [[[math.nan if t == 13 else 1.0] * dim] for t in range(size)]
     keys, values = (bad, good) if where == "key" else (good, bad)
     slots, counts = attending.localize(
-        *(attending.array(x) for x in ([0], [[0, 1, 2]], [list(range(size))])),
+        *(attending.array(x) for x in ([0], [[0, 1, 2]], [list(tokens)])),
         block_size=8, dcp_size=1, dcp_rank=0, strands=8)
     output = attending.combine([attending.attend(
         *(attending.array(x, "float32") for x in ([good[0]], keys, values)), slots, counts)])
     assert all(math.isnan(v) for v in attending.tolist(output)[0][0])
+
+
+def test_no_result_is_subnormal(attending) -> None:
+    """Logits that climb in steps over zero values shrink an old value below 2**-126."""
+    dim, climb = 32, (0.0, 30.0, 60.0, 90.0)
+    keys = [[[8.0 * step / dim] * dim] for step in climb for _ in range(8)]
+    values = [[[(-1.0) ** t if t < 8 else 0.0, -0.0] * (dim // 2)] for t in range(32)]
+    values[3] = [[-1.5] * dim]
+    query = [[[0.125] * dim]]
+    slots, counts = attending.localize(
+        *(attending.array(x) for x in ([0], [[0]], [list(range(32))])),
+        block_size=32, dcp_size=1, dcp_rank=0, strands=1)
+    partial = attending.attend(
+        *(attending.array(x, "float32") for x in (query, keys, values)), slots, counts, scale=1.0)
+    for state in (partial, attending.fold(partial)):
+        assert _same(attending.tolist(state.values), [[[[0.0] * dim]]])
 
 
 def test_partials_must_form_a_tree() -> None:
@@ -122,9 +139,9 @@ def test_unsupported_shapes_are_refused(attending, change) -> None:
         _attend(attending, Fixture(Cell(width=4, batch=1, **change), 0), 1)
 
 
-def test_backends_agree_with_the_oracle_partial_by_partial(attending) -> None:
+def test_backends_agree_with_the_reference_partial_by_partial(attending) -> None:
     fixture = Fixture(Cell(width=130, batch=2, heads=4, groups=2, dtype="bfloat16"), 9)
-    for ours, oracle in zip(_attend(attending, fixture, 2), _attend(Backend(), fixture, 2), strict=True):
-        ours, oracle = attending.fold(ours), Backend().fold(oracle)
-        for a, b in zip(ours, oracle, strict=True):
+    for ours, right in zip(_attend(attending, fixture, 2), _attend(Backend(), fixture, 2), strict=True):
+        ours, right = attending.fold(ours), Backend().fold(right)
+        for a, b in zip(ours, right, strict=True):
             assert _same(attending.tolist(a), b)

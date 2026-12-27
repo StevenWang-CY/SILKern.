@@ -58,7 +58,7 @@ for (uint base = 0; base < length; base += 8) {
         const float top = max(peak[h], simd_max(logit));
         share[h] = weight_of(logit - top);
         rescale[h] = weight_of(peak[h] - top);
-        for (uint c = 0; c < VALUES; ++c) total[h][c] *= rescale[h];
+        for (uint c = 0; c < VALUES; ++c) total[h][c] = settle(total[h][c] * rescale[h]);
         peak[h] = top;
         added[h] = 0.0f;
     }
@@ -85,7 +85,7 @@ for (uint h = 0; h < SHARED; ++h) for (uint middle = strands / 2; middle > 0; mi
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (strand < middle) {
         const Merge merge(peak[h], state[strand].y);
-        for (uint c = 0; c < VALUES; ++c) total[h][c] = merge(total[h][c], sent[strand][lane][c]);
+        for (uint c = 0; c < VALUES; ++c) total[h][c] = settle(merge(total[h][c], sent[strand][lane][c]));
         weight[h] = merge(weight[h], state[strand].x);
         peak[h] = max(peak[h], state[strand].y);
     }
