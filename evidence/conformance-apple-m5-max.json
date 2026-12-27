@@ -52,8 +52,8 @@
     "batch": 3,
     "heads": 8,
     "groups": 1,
-    "key_dim": 64,
-    "value_dim": 32,
+    "key_dim": 256,
+    "value_dim": 160,
     "dtype": "float32"
    },
    "checks": {
@@ -260,8 +260,8 @@
     "batch": 3,
     "heads": 8,
     "groups": 1,
-    "key_dim": 64,
-    "value_dim": 32,
+    "key_dim": 256,
+    "value_dim": 160,
     "dtype": "float32"
    },
    "checks": {

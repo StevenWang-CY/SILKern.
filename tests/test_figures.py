@@ -62,7 +62,8 @@ def test_text_has_contrast_in_both_themes(theme) -> None:
         linear = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels)
         return sum(w * c for w, c in zip((0.2126, 0.7152, 0.0722), linear, strict=True))
 
-    for text, behind in (("ink", "paper"), ("soft", "paper"), ("mute", "paper"),
-                         ("changed", "paper")):
+    strands = [("ink", f"{hue}-w") for hue in ("blue", "orange", "green", "violet")]
+    for text, behind in (("ink", "paper"), ("soft", "paper"), ("mute", "paper"), ("changed", "paper"),
+                         ("ink", "ground"), ("soft", "ground"), ("ink", "kernel"), *strands):
         low, high = sorted((luminance(theme[text]), luminance(theme[behind])))
         assert (high + 0.05) / (low + 0.05) >= 4.5, (text, behind)

@@ -2,7 +2,7 @@
 
 A figure is one self-contained SVG. Its text is selectable and set in STIX Two, and the file
 embeds just the glyphs it uses, so it looks the same everywhere and fetches nothing. Layout
-code measures that same font. ``Figure.save`` therefore knows where every label is, and
+code measures those same fonts. ``Figure.save`` therefore knows where every label is, and
 refuses one that leaves the canvas, touches another label or a line, or lies beneath a shape.
 """
 
@@ -12,6 +12,7 @@ import base64
 import io
 import math
 import os
+import re
 from collections.abc import Sequence
 from functools import cache
 from html import escape
@@ -22,7 +23,7 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 
 ROOT = Path(__file__).resolve().parents[1]
-FONT = ROOT / "tools" / "fonts" / "STIXTwoText-Regular.ttf"
+ROMAN, ITALIC = (ROOT / "tools" / "fonts" / f"STIXTwoText-{face}.ttf" for face in ("Regular", "Italic"))
 #: Exports go to assets/; the figure tests write to a scratch directory instead.
 ASSETS = Path(os.environ.get("SILKERN_ASSETS_DIR") or ROOT / "assets")
 
@@ -30,6 +31,8 @@ ASSETS = Path(os.environ.get("SILKERN_ASSETS_DIR") or ROOT / "assets")
 WIDE, NARROW = 1120, 420
 #: The two type sizes, about 16 and 14 pixels as shown.
 TITLE, LABEL = 21, 18
+#: A subscript's size and how far it is lowered, relative to its text.
+SMALL, LOWER = 0.72, 0.2
 
 LIGHT = {
     "ink": "#1f2328", "soft": "#3d444d", "mute": "#656d76", "paper": "#ffffff",
@@ -38,6 +41,7 @@ LIGHT = {
     "blue": "#2563b0", "blue-w": "#c0d6f2", "orange": "#bd5521", "orange-w": "#f7d2bb",
     "green": "#257a58", "green-w": "#c9e8da", "violet": "#6e52a3", "violet-w": "#d3c8ea",
     "ours": "#3a7bd5", "usual": "#7b848f", "changed": "#cf222e",
+    "kernel": "#e2edfb", "arrow": "#9db5d2",
 }
 DARK = {
     "ink": "#e6edf3", "soft": "#c9d1d9", "mute": "#9198a1", "paper": "#0d1117",
@@ -46,6 +50,7 @@ DARK = {
     "blue": "#6fa8ee", "blue-w": "#203d5f", "orange": "#ef9a63", "orange-w": "#65371a",
     "green": "#5ec49a", "green-w": "#2d5341", "violet": "#b49ce6", "violet-w": "#392a55",
     "ours": "#5b9bf0", "usual": "#8b949e", "changed": "#ff7b72",
+    "kernel": "#14263e", "arrow": "#54708f",
 }
 
 
@@ -57,20 +62,32 @@ CSS = (
     _theme(LIGHT) + "@media(prefers-color-scheme:dark){" + _theme(DARK) + "}"
     f"text{{font:{LABEL}px 'SILKern Text',serif;fill:var(--ink);white-space:pre}}"
     f".title{{font-size:{TITLE}px}}.soft{{fill:var(--soft)}}.mute{{fill:var(--mute)}}"
+    f".i{{font-style:italic}}.sub{{font-size:{SMALL:.0%}}}"
     ".paper{fill:var(--paper)}.rule{fill:none;stroke:var(--rule);stroke-width:1.2}"
 )
 
 
 @cache
-def _advances() -> dict[str, float]:
-    font = TTFont(FONT, recalcTimestamp=False)
+def _advances(path: Path) -> dict[str, float]:
+    font = TTFont(path, recalcTimestamp=False)
     metrics, em = font["hmtx"].metrics, font["head"].unitsPerEm
     return {chr(code): metrics[name][0] / em for code, name in font.getBestCmap().items()}
 
 
-def measure(text: str, size: float = LABEL) -> float:
+def _face(cls: str) -> Path:
+    return ITALIC if "i" in cls.split() else ROMAN
+
+
+def measure(text: str, size: float = LABEL, cls: str = "") -> float:
     """Width of ``text``. A character the font lacks is an error, never a fallback."""
-    return sum(_advances()[char] for char in text) * size
+    scale = SMALL if "sub" in cls.split() else 1
+    return sum(_advances(_face(cls))[char] for char in text) * size * scale
+
+
+def formula(source: str) -> list[tuple[str, str]]:
+    """The runs of a formula: variables in italics, and the character after ``_`` set lower."""
+    return [(low, "i sub" if low.isalpha() else "sub") if low else (upright or variable, "i" * bool(variable))
+            for low, upright, variable in re.findall(r"_(.)|(max|exp|fma|divmod|mod|if|[^A-Za-z_]+)|([A-Za-z])", source)]
 
 
 def number(value: float) -> str:
@@ -116,18 +133,18 @@ class Figure:
         self.labels: list[Box] = []
         self.segments: list[tuple] = []
         self.shapes: list[tuple[int, Box]] = []  # with the number of labels drawn before each
-        self.characters: set[str] = set()
+        self.characters: dict[Path, set[str]] = {ROMAN: set(), ITALIC: set()}
 
     def text(self, x: float, y: float, text: object, cls: str = "", *, anchor: str = "start",
              size: float | None = None) -> float:
         """Set a label on the baseline ``y`` and return its right edge.
 
-        ``text`` may be a list of ``(text, class)`` runs, for a label in more than one color.
+        ``text`` may be a list of ``(text, class)`` runs: for more than one color, or a formula.
         """
         runs = text if isinstance(text, list) else [(str(text), "")]
         whole = "".join(run for run, _ in runs)
         height = size or (TITLE if "title" in cls.split() else LABEL)
-        width = measure(whole, height)
+        width = sum(measure(run, height, own) for run, own in runs)
         left = x - {"start": 0, "middle": width / 2, "end": width}[anchor]
         attributes = f'x="{number(x)}" y="{number(y)}"'
         if anchor != "start":
@@ -136,10 +153,15 @@ class Figure:
             attributes += f' class="{cls}"'
         if size:
             attributes += f' style="font-size:{number(size)}px"'
-        body = "".join(f'<tspan class="{own}">{escape(run)}</tspan>' if own else escape(run)
-                       for run, own in runs)
+        body, low = "", False
+        for run, own in runs:
+            self.characters[_face(own)].update(run)
+            moves = low != ("sub" in own.split())
+            low ^= moves
+            shift = f' dy="{number((LOWER if low else -LOWER) * height)}"' if moves else ""
+            styled = f' class="{own}"' if own else ""
+            body += f"<tspan{styled}{shift}>{escape(run)}</tspan>" if own or moves else escape(run)
         self.items.append(f"<text {attributes}>{body}</text>")
-        self.characters.update(whole)
         self.labels.append(Box(left, y - 0.7 * height, left + width, y + 0.24 * height, whole))
         return left + width
 
@@ -149,6 +171,12 @@ class Figure:
         self.items.append(
             f'<rect x="{number(x)}" y="{number(y)}" width="{number(width)}" height="{number(height)}"'
             f'{corner} class="{cls}"/>')
+
+    def polygon(self, corners: Sequence[Sequence[float]], cls: str) -> None:
+        xs, ys = zip(*corners, strict=True)
+        self.shapes.append((len(self.labels), Box(min(xs), min(ys), max(xs), max(ys), cls)))
+        path = "L".join(" ".join(map(number, corner)) for corner in corners)
+        self.items.append(f'<path d="M{path}Z" class="{cls}"/>')
 
     def circle(self, x: float, y: float, radius: float, cls: str) -> None:
         self.shapes.append(
@@ -171,6 +199,16 @@ class Figure:
         path += "L" + " ".join(map(number, points[-1]))
         self.items.append(f'<path d="{path}" class="{cls}"/>')
 
+    def arrow(self, points: Sequence[Sequence[float]], cls: str, radius: float = 0) -> None:
+        """A line with a head at its last point."""
+        (*start, before, tip), length = points, math.dist(points[-2], points[-1])
+        dx, dy = ((b - a) / length for a, b in zip(before, tip, strict=True))
+        back = tip[0] - 9 * dx, tip[1] - 9 * dy
+        self.line([*start, before, back], cls, radius)
+        corners = tip, (back[0] - 5 * dy, back[1] + 5 * dx), (back[0] + 5 * dy, back[1] - 5 * dx)
+        path = "L".join(" ".join(map(number, corner)) for corner in corners)
+        self.items.append(f'<path d="M{path}Z" class="{cls}-head"/>')
+
     def check(self) -> None:
         """Raise when a label would be hard to read."""
         for index, label in enumerate(self.labels):
@@ -192,16 +230,22 @@ class Figure:
         options.name_IDs = [0, 1, 2, 13, 14]
         options.hinting = False
         options.recalc_timestamp = False
-        font = TTFont(FONT, recalcTimestamp=False)
-        subsetter = subset.Subsetter(options)
-        subsetter.populate(text="".join(sorted(self.characters)))
-        subsetter.subset(font)
-        font.flavor = "woff"
-        buffer = io.BytesIO()
-        font.save(buffer)
-        data = base64.b64encode(buffer.getvalue()).decode()
-        return ("@font-face{font-family:'SILKern Text';"
-                f"src:url(data:font/woff;base64,{data}) format('woff')}}")
+        faces = ""
+        for path, characters in self.characters.items():
+            if not characters:
+                continue
+            font = TTFont(path, recalcTimestamp=False)
+            subsetter = subset.Subsetter(options)
+            subsetter.populate(text="".join(sorted(characters)))
+            subsetter.subset(font)
+            font.flavor = "woff"
+            buffer = io.BytesIO()
+            font.save(buffer)
+            data = base64.b64encode(buffer.getvalue()).decode()
+            style = "font-style:italic;" if path == ITALIC else ""
+            faces += (f"@font-face{{font-family:'SILKern Text';{style}"
+                      f"src:url(data:font/woff;base64,{data}) format('woff')}}")
+        return faces
 
     def save(self, name: str) -> None:
         """Check the figure, then write it to the assets directory."""

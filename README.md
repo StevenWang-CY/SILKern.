@@ -31,6 +31,19 @@ of the tree is computed, and nothing else.
 
 <p align="center"><em>Boxes are ranks, cells are tokens, colors are strands (four here, 32 in SILKern), dots are sums, and wide lines join ranks. Red digits change with the number of ranks.</em></p>
 
+## How it works
+
+Every rank runs the same three steps. `localize` turns the selected tokens into slots of the rank's
+own cache, grouped by strand. `attend` reads keys and values at these slots and sums each strand. The
+rank folds its sums into one partial result and sends it, and `combine` joins those of all ranks.
+
+<picture>
+  <source media="(max-width: 767px)" srcset="assets/fig-system-narrow.svg">
+  <img src="assets/fig-system.svg" width="100%" alt="A query on two ranks. A selector gives both ranks the same row of tokens. Each rank localizes the tokens it stores, attends to them in its own cache, gets one partial result per strand and folds them into one. Combine joins the partial results of both ranks into the output.">
+</picture>
+
+<p align="center"><em>Colors are strands. P is a rank's block table, s the slots of its tokens, and n their number per strand. A partial result is the largest logit m, the weighted sum N of the values, and the sum Z of the weights.</em></p>
+
 ## Results
 
 **The text stays the same.** Qwen3-1.7B answers 64 math problems with sparse attention, on ranks
@@ -93,12 +106,6 @@ if mx.metal.is_available():
     assert mx.array_equal(attention(1), attention(8))
 ```
 
-| Step | What it does |
-|---|---|
-| `localize` | Turns selected positions into slots of this rank's cache, grouped by strand |
-| `attend` | Sums each strand, reading keys and values in place |
-| `combine` | Adds the sums of all ranks along the tree and normalizes |
-
 Each function ends in `_mlx`, `_cuda` or `_reference`. The [guide](docs/guide.md) covers CUDA
 graphs, several ranks, streams and threads.
 
@@ -114,9 +121,9 @@ silkern-verify --require-device      # CUDA
 
 ## Scope
 
-SILKern computes attention over tokens that were already selected. Selection, projections and
-sampling stay with you. The whole model gives the same bits only if they do too. The number of
-ranks is a power of two up to 32. The [contract](docs/contract.md) states every rule.
+SILKern computes attention over tokens that were already selected, and no gradients. Selection,
+projections and sampling stay with you. The whole model gives the same bits only if they do too. The
+number of ranks is a power of two up to 32. The [contract](docs/contract.md) states every rule.
 
 ## Citation
 

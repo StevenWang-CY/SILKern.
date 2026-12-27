@@ -39,6 +39,13 @@ selector's order, and `counts` is `(batch,)`. With `strands`, position `t` belon
 one after the other: `t` is in segment `period % segments`, each segment keeps the selector's order,
 and `counts` is `(batch, segments)`. Repeated positions stay repeated.
 
+<picture>
+  <source media="(max-width: 767px)" srcset="../assets/fig-localize-narrow.svg">
+  <img src="../assets/fig-localize.svg" width="100%" alt="One row of six tokens on rank 0 of two. The rank keeps the three tokens it stores and turns each into its local position, then into a slot by way of the block table. The slots are grouped by strand, and the rest of the row is filled with minus one.">
+</picture>
+
+<p align="center"><em>Rank r = 0 of D = 2, with four strands and blocks of S = 64 tokens. P is the block table, ℓ a token's local position, a its slot, s the grouped slots, and n their number per strand.</em></p>
+
 ## Attend
 
 `queries` is `(batch, heads, key_dim)`. `keys` and `values` are the whole cache,
@@ -54,6 +61,13 @@ Each head reduces each strand on its own, over the segment's slots in order:
    multiplied by `rescale = exp(old peak - peak)`. Then each token in turn, with value `v` and
    `w = exp(logit - peak)`, sets `values = fma(w, v, values)`. The eight weights are added from left
    to right, and `weight = fma(weight, rescale, their sum)`.
+
+<picture>
+  <source media="(max-width: 767px)" srcset="../assets/fig-attend-narrow.svg">
+  <img src="../assets/fig-attend.svg" width="100%" alt="Eight tokens of a strand. The query and eight keys are cut into 32 runs of channels, each run is summed, and the 32 sums of a token fold into its logit. The logits and the old peak give the new peak and eight weights. The running values are scaled to the new peak and take in the eight weighted values in order.">
+</picture>
+
+<p align="center"><em>Eight tokens of one strand for one head, with eight of the 32 runs drawn. q is the scaled query, m the peak, N the running values, and Z the running weight. A prime marks their new state.</em></p>
 
 The result is a `Partial`: weighted `values`, their `weight`, and the `peak` they are relative to.
 Its first axis counts parts: one for each strand, or fewer if the backend has already folded some.

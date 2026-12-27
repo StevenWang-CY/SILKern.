@@ -61,14 +61,22 @@ the wire would make the output depend on the number of ranks again.
 
 ## Kernels
 
-**Localize** maps each selected position to its slot in the rank's paged cache, or drops it, and
-groups the slots by strand. A prefix sum over the counts of each strand gives every slot its place.
+<picture>
+  <source media="(max-width: 767px)" srcset="../assets/fig-system-narrow.svg">
+  <img src="../assets/fig-system.svg" width="100%" alt="A query on two ranks. A selector gives both ranks the same row of tokens. Each rank localizes the tokens it stores, attends to them in its own cache, gets one partial result per strand and folds them into one. Combine joins the partial results of both ranks into the output.">
+</picture>
+
+<p align="center"><em>Colors are strands. P is a rank's block table, s the slots of its tokens, and n their number per strand. A partial result is the largest logit m, the weighted sum N of the values, and the sum Z of the weights.</em></p>
+
+**Localize** maps each selected position to its [slot](contract.md#localize) in the rank's paged
+cache, or drops it, and groups the slots by strand. A prefix sum over the counts of each strand gives
+every slot its place.
 
 **Attend** reads keys and values where they are. Gathering first moves them three times: read from
 the cache, written to a buffer, read again. The strands are summed in parallel, each by a SIMD group
-on Metal and a program on CUDA. It takes eight tokens at a time and scales them against a running
-maximum, so one pass is enough. Heads that share keys and values share the reads too, two at a time
-on Metal and up to eight on CUDA. More would not fit in registers.
+on Metal and a program on CUDA. It takes [eight tokens at a time](contract.md#attend) and scales them
+against a running maximum, so one pass is enough. Heads that share keys and values share the reads
+too, two at a time on Metal and up to eight on CUDA. More would not fit in registers.
 
 **Combine** folds what the ranks sent and divides by the weight.
 
@@ -84,7 +92,8 @@ to the bit.
 **Generated text.** Qwen3-1.7B answers 64 problems from MATH-500 greedily. After a dense pass over
 the problem, each layer attends only to the 128 tokens with the largest attention logits. The runs
 share everything outside attention, so the way it is summed is their only difference. With one sum
-per rank, nine of ten generations change within 384 tokens. With SILKern none does.
+per rank, nine of ten generations change within 384 tokens. With SILKern none does, and its fastest
+decoding step takes as long as with one sum per rank, within 5 %.
 
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-text-narrow.svg">
