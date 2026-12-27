@@ -20,9 +20,9 @@ from pathlib import Path
 
 import mlx.core as mx
 
+from bench.cost import BLOCK_SIZE, QUERIES, SHAPES, TOKENS, WIDTH, Shape, show
 from silkern import __version__, attend_mlx, combine_mlx, localize_mlx, localize_reference
 
-BLOCK_SIZE, TOKENS = 64, 8192
 SHORT, LONG = 8, 40
 
 
@@ -36,7 +36,7 @@ def chain(layer: Callable[[mx.array], mx.array], state: mx.array, length: int) -
     return lambda: mx.eval(compiled(state))
 
 
-def measure(layers: dict[str, Callable], state: mx.array, *, rounds: int) -> dict:
+def measure(layers: dict[str, Callable], state: mx.array, *, seconds: float) -> dict:
     """Microseconds that one more layer adds, from the fastest and the median evaluations.
 
     Whatever else the machine does can only add time, so the fastest evaluation is the one
@@ -45,17 +45,33 @@ def measure(layers: dict[str, Callable], state: mx.array, *, rounds: int) -> dic
     chains = {(name, n): chain(layer, state, n) for name, layer in layers.items() for n in (SHORT, LONG)}
     times: dict[tuple, list[float]] = {key: [] for key in chains}
     order = list(chains)
-    for turn in range(rounds + 1):  # The first round compiles, and is dropped.
+    for key in order:  # Compile.
+        chains[key]()
+    began, turn = time.perf_counter(), 0
+    while turn < 20 or time.perf_counter() - began < seconds:
         for key in order[turn % len(order) :] + order[: turn % len(order)]:
             start = time.perf_counter()
             chains[key]()
-            if turn:
-                times[key].append(time.perf_counter() - start)
+            times[key].append(time.perf_counter() - start)
+        turn += 1
     return {
         name: {field: (pick(times[name, LONG]) - pick(times[name, SHORT])) * 1e6 / (LONG - SHORT)
                for field, pick in (("us", min), ("median_us", statistics.median))}
         for name in layers
     }
+
+
+def starting(seconds: float) -> dict:
+    """What a kernel costs before it does anything, when it waits for the one before it."""
+    kernel = mx.fast.metal_kernel(
+        name="nothing", input_names=["x"], output_names=["y"], source="y[0] = x[0];")
+
+    def nothing(x: mx.array) -> mx.array:
+        return kernel(inputs=[x], grid=(1, 1, 1), threadgroup=(1, 1, 1),
+                      output_shapes=[x.shape], output_dtypes=[x.dtype])[0]
+
+    both = measure({"nothing": nothing}, mx.zeros((1,)), seconds=seconds)["nothing"]
+    return {field: value / 2 for field, value in both.items()}  # The other kernel is chain's sum.
 
 
 def by_operations(req_ids, table, tokens, *, ranks: int) -> tuple[mx.array, mx.array]:
@@ -73,7 +89,7 @@ def by_operations(req_ids, table, tokens, *, ranks: int) -> tuple[mx.array, mx.a
     return mx.put_along_axis(mx.full(tokens.shape, -1), place, slot, axis=1), count
 
 
-def localization(batch: int, width: int, rounds: int, ranks: int = 2) -> dict:
+def localization(batch: int, width: int, seconds: float, ranks: int = 2) -> dict:
     key = mx.random.key(batch + width)
     per_rank = TOKENS * 2 // (ranks * BLOCK_SIZE)
     table = mx.stack([mx.random.permutation(4096, key=k)[:per_rank] for k in mx.random.split(key, 4)])
@@ -93,18 +109,24 @@ def localization(batch: int, width: int, rounds: int, ranks: int = 2) -> dict:
     # The next layer's tokens depend on this layer's result but keep their values.
     layers = {name: lambda t, arm=arm: mx.minimum(arm(t)[0][:, :1], 0) * 0 for name, arm in arms.items()}
     return {"batch": batch, "width": width, "ranks": ranks,
-            "arms": measure(layers, tokens, rounds=rounds)}
+            "arms": measure(layers, tokens, seconds=seconds)}
 
 
-def layer(batch: int, heads: int, groups: int, dim: int, width: int, dtype: mx.Dtype,
-          rounds: int) -> dict:
-    """A sparse-attention layer on one rank: SILKern against gathering and MLX attention."""
+def layer(shape: Shape, batch: int, seconds: float) -> dict:
+    """A sparse-attention layer on one rank: SILKern against gathering and MLX's attention.
+
+    Every query belongs to a request of its own, with ``TOKENS`` cached tokens.
+    """
+    model, heads, groups, key_dim, value_dim = shape
     keys = mx.random.split(mx.random.key(0), 4 + batch)
-    k_cache, v_cache = (mx.random.normal((TOKENS, groups, dim), key=k).astype(dtype) for k in keys[:2])
-    queries = mx.random.normal((batch, heads, dim), key=keys[2])
-    table = mx.random.permutation(TOKENS // BLOCK_SIZE, key=keys[3])[None]
-    req_ids = mx.zeros((batch,), dtype=mx.int32)
-    tokens = mx.stack([mx.random.permutation(TOKENS, key=k)[:width] for k in keys[4:]])
+    size = batch * TOKENS
+    k_cache, v_cache = (
+        mx.random.normal((size, groups, dim), dtype=mx.float16, key=key)
+        for dim, key in zip((key_dim, value_dim), keys, strict=False))
+    queries = mx.random.normal((batch, heads, key_dim), key=keys[2])
+    table = mx.random.permutation(size // BLOCK_SIZE, key=keys[3]).reshape(batch, -1)
+    req_ids = mx.arange(batch)
+    tokens = mx.stack([mx.random.permutation(TOKENS, key=key)[:WIDTH] for key in keys[4:]])
     table, tokens = table.astype(mx.int32), tokens.astype(mx.int32)
     geometry = dict(block_size=BLOCK_SIZE, dcp_size=1, dcp_rank=0)
     mx.eval(k_cache, v_cache, queries, table, tokens)
@@ -114,47 +136,52 @@ def layer(batch: int, heads: int, groups: int, dim: int, width: int, dtype: mx.D
 
     def silkern(x: mx.array) -> mx.array:
         slots, counts = localize_mlx(req_ids, table, chosen(x), **geometry, strands=32)
-        return combine_mlx([attend_mlx(x, k_cache, v_cache, slots, counts)])
+        return combine_mlx(attend_mlx(x, k_cache, v_cache, slots, counts))
 
-    def gathered(x: mx.array) -> mx.array:
+    def gathered(x: mx.array, at_once: int) -> mx.array:
         """The fastest of five ways to gather that we tried. Every token is valid: no mask."""
         slots, _ = localize_mlx(req_ids, table, chosen(x), **geometry)
-        k, v = (mx.take(cache.reshape(TOKENS, -1), slots, axis=0)
-                .reshape(batch, width, groups, dim).transpose(0, 2, 1, 3)
+        k, v = (mx.take(cache.reshape(size, -1), slots, axis=0)
+                .reshape(batch, WIDTH, groups, -1).transpose(0, 2, 1, 3)
                 for cache in (k_cache, v_cache))
-        return mx.fast.scaled_dot_product_attention(
-            x[:, :, None].astype(dtype), k, v, scale=dim**-0.5)[:, :, 0].astype(mx.float32)
+        q = x.reshape(batch, -1, at_once, key_dim).astype(mx.float16)
+        output = mx.fast.scaled_dot_product_attention(q, k, v, scale=key_dim**-0.5)
+        return output.reshape(batch, heads, value_dim).astype(mx.float32)
 
-    error = mx.abs(silkern(queries) - gathered(queries)).max().item()
-    assert error < (2e-2 if dtype != mx.float32 else 1e-3), error
-    arms = {name: lambda x, arm=arm: arm(x) * 1e-3
-            for name, arm in (("silkern", silkern), ("gather_sdpa", gathered))}
-    return {"batch": batch, "heads": heads, "groups": groups, "dim": dim, "width": width,
-            "dtype": str(dtype).removeprefix("mlx.core."), "max_difference": error,
-            "arms": measure(arms, queries, rounds=rounds)}
+    arms = {
+        "silkern": silkern,
+        "gather_by_head": lambda x: gathered(x, 1),
+        # Heads that share keys and values become queries of one head: one matrix product.
+        "gather_by_group": lambda x: gathered(x, heads // groups),
+    }
+    want, *others = (arm(queries) for arm in arms.values())
+    error = max(mx.abs(want - other).max().item() for other in others)
+    assert error < 2e-2, error
+
+    def following(y: mx.array) -> mx.array:
+        """An output as the next layer's input, which has ``key_dim`` channels."""
+        return 1e-3 * mx.concatenate([y, y[..., : key_dim - value_dim]], axis=-1)
+
+    return {**shape._asdict(), "batch": batch, "width": WIDTH, "dtype": "float16",
+            "max_difference": error,
+            "arms": measure({name: lambda x, arm=arm: following(arm(x)) for name, arm in arms.items()},
+                            queries, seconds=seconds)}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("--rounds", type=int, default=60)
+    parser.add_argument("--seconds", type=float, default=10, help="for each row of the record")
     parser.add_argument("--output", type=Path)
     options = parser.parse_args()
-    n = options.rounds
+    each = options.seconds
     report = {
         "silkern": __version__, "device": mx.device_info(mx.gpu)["device_name"],
         "mlx": mx.__version__, "platform": platform.platform(),
-        "localization": [localization(b, k, n) for b in (1, 32, 256) for k in (512, 2048)],
-        "layer": [
-            layer(b, 16, 8, 128, k, dtype, n)
-            for b, k, dtype in ((1, 2048, mx.float16), (8, 2048, mx.float16), (32, 2048, mx.float16),
-                                (8, 512, mx.float16), (8, 2048, mx.float32))
-        ],
+        "starting_a_kernel": starting(each),
+        "localization": [localization(b, k, each) for b in (1, 32, 256) for k in (512, 2048)],
+        "layer": [layer(shape, batch, each) for shape in SHAPES for batch in QUERIES],
     }
-    for section in ("localization", "layer"):
-        for row in report[section]:
-            timings = "  ".join(f"{k} {v['us']:.1f} ({v['median_us']:.1f})" for k, v in row["arms"].items())
-            print(f"{section}: batch {row['batch']}, width {row['width']}"
-                  f"{', ' + row['dtype'] if 'dtype' in row else ''}: {timings} us", flush=True)
+    show(report)
     if options.output:
         options.output.write_text(json.dumps(report, indent=1) + "\n")
 

@@ -8,22 +8,28 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
-EVIDENCE = Path(os.environ.get("SILKERN_EVIDENCE_DIR") or Path(__file__).parents[1] / "evidence")
+EVIDENCE = Path(__file__).parents[1] / "evidence"
+
+
+def layers(device: str) -> list[tuple[str, int, float, float]]:
+    """Model, queries, and microseconds of a layer: with the faster way to gather, and SILKern."""
+    rows = json.loads((EVIDENCE / f"cost-{device}.json").read_text())["layer"]
+    return [
+        (row["model"], row["batch"],
+         min(arm["us"] for name, arm in row["arms"].items() if name != "silkern"),
+         row["arms"]["silkern"]["us"])
+        for row in rows
+    ]
 
 
 def layer_table() -> str:
-    """Microseconds of one sparse-attention layer, gathering first and with SILKern."""
-    apple, nvidia = (json.loads((EVIDENCE / f"cost-{name}.json").read_text())["layer"]
-                     for name in ("apple-m5-max", "nvidia-t4"))
-    lines = ["| Queries × tokens | Apple M5 Max | NVIDIA T4 |", "|---|---:|---:|"]
-    for rows in zip(apple, nvidia, strict=True):
-        name = f"{rows[0]['batch']} × {rows[0]['width']}"
-        name += ", float32" if rows[0]["dtype"] == "float32" else ""
-        cells = (f"{row['arms']['gather_sdpa']['us']:.0f} → {row['arms']['silkern']['us']:.0f}" for row in rows)
-        lines.append("| " + " | ".join([name, *cells]) + " |")
+    lines = ["| Model | Queries | Apple M5 Max | NVIDIA T4 |", "|---|---:|---:|---:|"]
+    for (model, queries, *apple), (_, _, *nvidia) in zip(
+            layers("apple-m5-max"), layers("nvidia-t4"), strict=True):
+        cells = (f"{gathering:.0f} → {ours:.0f}" for gathering, ours in (apple, nvidia))
+        lines.append("| " + " | ".join([model, str(queries), *cells]) + " |")
     return "\n".join(lines)
 
 

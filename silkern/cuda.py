@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 ROW_PROGRAM = 4096
 TILE_SIZES = (64, 128, 256, 512, 1024, 2048, 4096)
 DEFAULT_TILE = 1024
+#: Heads one program reduces together when they share keys and values. More of them than
+#: this no longer fit in registers once heads are wide.
+_MAX_SHARED = 8
 #: For the float kernels. They leave nothing to fuse; this forbids it as well.
 _EXACT = {"enable_fp_fusion": False}
 
@@ -165,21 +168,42 @@ if triton is not None:
         return tl.where(x != x, x, weight)
 
     # Triton runs LLVM's vectorizer, which can reorder a chain of additions once its terms
-    # share a thread. It leaves fma alone. So every float addition below is an fma with a
-    # factor of one that only arrives at run time, where no compiler can simplify it away.
+    # share a thread. It leaves fma alone. So the sums below add with fma as well, times a
+    # one that only arrives at run time, where no compiler can simplify it away.
 
     @triton.jit
-    def _fold_lanes(x, one, HEADS: tl.constexpr):
-        """Sum the last axis of a ``(HEADS, 8, 32)`` tensor by folding it in half."""
-        for level in tl.static_range(5):
-            first, second = tl.split(
-                tl.permute(tl.reshape(x, (HEADS, 8, 2, 16 >> level)), (0, 1, 3, 2)))
-            x = tl.fma(second, one, first)
-        return tl.reshape(x, (HEADS, 8))
+    def _halves(x):
+        """The first and the second half of the last of three axes."""
+        A: tl.constexpr = x.shape[0]
+        B: tl.constexpr = x.shape[1]
+        HALF: tl.constexpr = x.shape[2] // 2
+        return tl.split(tl.permute(tl.reshape(x, (A, B, 2, HALF)), (0, 1, 3, 2)))
 
     @triton.jit
-    def _unstack(x, ROWS: tl.constexpr):
-        """The eight columns of a ``(ROWS, 8)`` tensor."""
+    def _fold_lanes(x, one):
+        """Sum the last axis by folding it in half until one element is left."""
+        if x.shape[2] == 1:
+            x = tl.reshape(x, (x.shape[0], x.shape[1]))
+        else:
+            first, second = _halves(x)
+            x = _fold_lanes(tl.fma(second, one, first), one)
+        return x
+
+    @triton.jit
+    def _dot(sums, q, k):
+        """Every lane adds the products of its channels, the last axis, from left to right."""
+        if q.shape[2] == 1:
+            sums = tl.fma(tl.reshape(q, (q.shape[0], 1, 32)), tl.reshape(k, (1, 8, 32)), sums)
+        else:
+            q0, q1 = _halves(q)
+            k0, k1 = _halves(k)
+            sums = _dot(_dot(sums, q0, k0), q1, k1)
+        return sums
+
+    @triton.jit
+    def _unstack(x):
+        """The eight columns of a matrix."""
+        ROWS: tl.constexpr = x.shape[0]
         even, odd = tl.split(tl.reshape(x, (ROWS, 4, 2)))
         x04, x26 = tl.split(tl.reshape(even, (ROWS, 2, 2)))
         x15, x37 = tl.split(tl.reshape(odd, (ROWS, 2, 2)))
@@ -190,24 +214,24 @@ if triton is not None:
         return x0, x1, x2, x3, x4, x5, x6, x7
 
     @triton.jit
-    def _add(total, added, w, value, one):
-        """One token joins the running values and the sum of its chunk's weights."""
-        return tl.fma(w[:, None], value[None, :], total), tl.fma(w, one, added)
-
-    @triton.jit
     def _attend(queries, keys, values, slots, counts, out_values, out_weight, out_peak,
                 width, heads, groups, segments, scale, one, KEY_DIM: tl.constexpr,
-                VALUE_DIM: tl.constexpr, CHANNELS: tl.constexpr, SHARED: tl.constexpr):
+                VALUE_DIM: tl.constexpr, CHANNELS: tl.constexpr, SHARED: tl.constexpr,
+                LOAD: tl.constexpr):
         """One program reduces one strand for ``SHARED`` heads that read the same cache rows."""
         row, segment = tl.program_id(0).to(tl.int64), tl.program_id(2)
-        head = tl.program_id(1) * SHARED + tl.arange(0, SHARED)
-        group = tl.program_id(1) * SHARED // (heads // groups)
+        # A group's heads come SHARED at a time. If they do not come out even, the last one
+        # is computed more than once.
+        members = heads // groups
+        blocks = (members + SHARED - 1) // SHARED
+        group, turn = tl.program_id(1) // blocks, tl.program_id(1) % blocks
+        head = group * members + tl.minimum(turn * SHARED + tl.arange(0, SHARED), members - 1)
         index = tl.arange(0, 32)
         lengths = tl.load(counts + row * segments + index, mask=index < segments, other=0)
         start = tl.sum(tl.where(index < segment, lengths, 0), axis=0)
         length = tl.sum(tl.where(index == segment, lengths, 0), axis=0)
         chosen = slots + row * width + start
-        query = queries + (row * heads + head[:, None]) * KEY_DIM
+        query = queries + (row * heads + head) * KEY_DIM
         lane, member, channel = tl.arange(0, 32), tl.arange(0, 8), tl.arange(0, CHANNELS)
         RUN: tl.constexpr = KEY_DIM // 32
 
@@ -220,28 +244,22 @@ if triton is not None:
             slot = tl.load(chosen + base + member, mask=inside, other=0).to(tl.int64)
             key = keys + (slot * groups + group) * KEY_DIM
             sums = tl.zeros([SHARED, 8, 32], dtype=tl.float32)
-            for c in tl.static_range(RUN):
-                at = lane * RUN + c
-                q = tl.load(query + at[None, :]).to(tl.float32) * scale
-                k = tl.load(key[:, None] + at[None, :], mask=inside[:, None], other=0.0)
-                sums = tl.fma(q[:, None, :], k.to(tl.float32)[None, :, :], sums)
-            logits = tl.where(inside[None, :], _fold_lanes(sums, one, SHARED), float("-inf"))
+            for first in tl.static_range(0, RUN, LOAD):
+                at = lane[:, None] * RUN + first + tl.arange(0, LOAD)[None, :]
+                q = tl.load(query[:, None, None] + at[None, :, :]).to(tl.float32) * scale
+                k = tl.load(key[:, None, None] + at[None, :, :], mask=inside[:, None, None], other=0.0)
+                sums = _dot(sums, q, k.to(tl.float32))
+            logits = tl.where(inside[None, :], _fold_lanes(sums, one), float("-inf"))
             top = tl.maximum(peak, tl.max(logits, axis=1))
             share, rescale = _weight_of(logits - top[:, None]), _weight_of(peak - top)
-            total = _settle(total * rescale[:, None])
-            rows = tl.load(
-                values + (slot[None, :] * groups + group) * VALUE_DIM + channel[:, None],
-                mask=inside[None, :] & (channel[:, None] < VALUE_DIM), other=0.0)
-            v0, v1, v2, v3, v4, v5, v6, v7 = _unstack(rows.to(tl.float32), CHANNELS)
-            w0, w1, w2, w3, w4, w5, w6, w7 = _unstack(share, SHARED)
-            total, added = _add(total, tl.zeros([SHARED], dtype=tl.float32), w0, v0, one)
-            total, added = _add(total, added, w1, v1, one)
-            total, added = _add(total, added, w2, v2, one)
-            total, added = _add(total, added, w3, v3, one)
-            total, added = _add(total, added, w4, v4, one)
-            total, added = _add(total, added, w5, v5, one)
-            total, added = _add(total, added, w6, v6, one)
-            total, added = _add(total, added, w7, v7, one)
+            rows = tl.load(values + (slot[None, :] * groups + group) * VALUE_DIM + channel[:, None],
+                           mask=inside[None, :] & (channel[:, None] < VALUE_DIM), other=0.0)
+            # In the other order, wide heads run out of registers.
+            v, w = _unstack(rows.to(tl.float32)), _unstack(share)
+            total, added = _settle(total * rescale[:, None]), tl.zeros([SHARED], dtype=tl.float32)
+            for t in tl.static_range(8):
+                total = tl.fma(w[t][:, None], v[t][None, :], total)
+                added = tl.fma(w[t], one, added)
             weight = tl.fma(weight, rescale, added)
             peak = top
 
@@ -438,7 +456,7 @@ def attend_cuda(
     size, groups, _ = _tensor(torch, "keys", keys, (None, None, key_dim), floats)
     *_, value_dim = _tensor(torch, "values", values, (size, groups, None), (keys.dtype,))
     _, width = _tensor(torch, "slots", slots, (batch, None), (torch.int32,))
-    if counts.ndim == 1:
+    if isinstance(counts, torch.Tensor) and counts.ndim == 1:  # Localized without strands.
         counts = counts[:, None]
     _, segments = _tensor(torch, "counts", counts, (batch, None), (torch.int32,))
     if heads % groups or key_dim % LANES or value_dim % LANES:
@@ -448,14 +466,15 @@ def attend_cuda(
     partial = _buffers(
         torch, out, queries, inputs, values=(segments, batch, heads, value_dim),
         weight=(segments, batch, heads), peak=(segments, batch, heads))
-    # Heads that share a group share each read, as far as they come in a power of two.
-    shared = next(n for n in (8, 4, 2, 1) if heads // groups % n == 0)
-    channels = triton.next_power_of_2(value_dim)
+    shared = min(triton.next_power_of_2(heads // groups), _MAX_SHARED)
+    blocks = groups * triton.cdiv(heads // groups, shared)
+    channels, run = triton.next_power_of_2(value_dim), key_dim // LANES
     with torch.cuda.device(_same_device((*inputs, *partial))):
-        _attend[(batch, heads // shared, segments)](
+        _attend[(batch, blocks, segments)](
             *inputs, *partial, width, heads, groups, segments,
             float(key_dim**-0.5 if scale is None else scale), 1.0,
             KEY_DIM=key_dim, VALUE_DIM=value_dim, CHANNELS=channels, SHARED=shared,
+            LOAD=min(run & -run, 8),  # The largest power of two that divides a lane's run.
             # A warp for every 128 channels: the values of eight tokens fill 32 registers.
             num_warps=min(max(channels // 128, 1), 4), **_EXACT)
     return Partial(*partial)

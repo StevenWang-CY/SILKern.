@@ -21,12 +21,15 @@ if TYPE_CHECKING:
 
     StreamLike = mx.Stream | mx.ThreadLocalStream | mx.Device | mx.DeviceType
 
-#: Heads one threadgroup reduces together when they share keys and values.
-_MAX_SHARED = 8
+#: Heads one threadgroup reduces together when they share keys and values. The running
+#: values of more than two no longer fit in registers once heads are wide.
+_MAX_SHARED = 2
 #: The strands of one part share a threadgroup. Eight of them are 256 threads, which every
 #: Apple GPU accepts even for a large kernel, and they meet in its threadgroup memory.
 _MAX_MEETING = 8
 _THREADGROUP_BYTES = 32768
+#: Elements of a cache that 32-bit addresses reach.
+_ADDRESSABLE = 2**32
 
 _SIGNATURES = {
     "localize": (["req_ids", "block_table", "tokens", "geometry"], ["slots", "counts"]),
@@ -242,14 +245,16 @@ def attend_mlx(
     parts = integer("parts", min(max(4, least), segments) if parts is None else parts)
     if not least <= parts <= segments or parts & (parts - 1):
         raise SilkernError(f"parts must be a power of two from {least} to {segments}")
-    shared = next(n for n in range(_MAX_SHARED, 0, -1) if heads // groups % n == 0)
+    shared = min(_MAX_SHARED, heads // groups)
+    blocks = groups * math.ceil(heads // groups / shared)
     strands = segments // parts
     return Partial(*_kernel("attend")(
         inputs=[queries, keys, values, slots, counts,
                 mx.array(key_dim**-0.5 if scale is None else scale, dtype=mx.float32)],
         template=[("SHARED", shared), ("KEY_DIM", key_dim), ("VALUE_DIM", value_dim),
-                  ("MEETINGS", max(1, strands // 2))],
-        grid=(32 * strands * parts, heads // shared, batch), threadgroup=(32 * strands, 1, 1),
+                  ("MEETINGS", max(1, strands // 2)),
+                  ("LARGE", cache_size * groups * max(key_dim, value_dim) > _ADDRESSABLE)],
+        grid=(32 * strands * parts, blocks, batch), threadgroup=(32 * strands, 1, 1),
         output_shapes=[(parts, batch, heads, value_dim), (parts, batch, heads), (parts, batch, heads)],
         output_dtypes=[mx.float32] * 3, stream=target,
     ))

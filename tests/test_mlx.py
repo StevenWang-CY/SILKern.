@@ -7,6 +7,7 @@ from threading import Barrier
 
 import pytest
 
+import silkern.mlx
 from silkern import (
     MAX_ROW_WIDTH,
     Partial,
@@ -122,18 +123,22 @@ def test_a_large_batch_fits_the_dispatch_grid() -> None:
 
 
 @metal
-@pytest.mark.parametrize("parts", [8, 16, 32])
-def test_parts_change_where_strands_meet_and_nothing_else(parts) -> None:
+@pytest.mark.parametrize("change", [
+    dict(parts=8), dict(parts=16), dict(parts=32), dict(_MAX_SHARED=1), dict(_ADDRESSABLE=0),
+], ids=str)
+def test_how_the_work_is_divided_changes_nothing_else(monkeypatch, change) -> None:
+    """Where strands meet, which heads read together, and how wide an address is."""
     key = mx.random.key(3)
     queries, keys, values = (
         mx.random.normal(shape, key=k) for shape, k in zip(
-            ((2, 4, 64), (512, 2, 64), (512, 2, 96)), mx.random.split(key, 3), strict=True))
+            ((2, 6, 64), (512, 2, 64), (512, 2, 96)), mx.random.split(key, 3), strict=True))
     tokens = mx.random.randint(-5, 512, (2, 333), key=key)
     slots, counts = localize_mlx(mx.array([0, 0]), mx.arange(8)[None], tokens, block_size=64,
                                  dcp_size=1, dcp_rank=0, strands=32)
-    default, other = (
-        combine_mlx([attend_mlx(queries, keys, values, slots, counts, parts=p)])
-        for p in (None, parts))
+    default = combine_mlx([attend_mlx(queries, keys, values, slots, counts)])
+    for name in change.keys() - {"parts"}:
+        monkeypatch.setattr(silkern.mlx, name, change[name])
+    other = combine_mlx([attend_mlx(queries, keys, values, slots, counts, parts=change.get("parts"))])
     assert mx.array_equal(default, other).item()
 
 

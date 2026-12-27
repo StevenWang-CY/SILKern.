@@ -3,6 +3,9 @@
 #pragma METAL fp math_mode(safe)
 #pragma METAL fp contract(off)
 
+// Small arrays live in registers only if every index is known when the kernel is compiled.
+#define UNROLL _Pragma("clang loop unroll(full)")
+
 // x, or zero below 2^-100: this GPU flushes subnormal numbers, so none may arise.
 inline float settle(float x) { return fabs(x) < 7.88860905e-31f ? 0.0f : x; }
 
@@ -35,9 +38,9 @@ struct Merge {
 // One lane's run of W channels, in the widest loads that fit it.
 template <uint W, typename T> inline void load(const device T* from, thread float* to) {
     constexpr uint N = W % 4 == 0 ? 4 : W % 2 == 0 ? 2 : 1;
-    for (uint i = 0; i < W; i += N) {
+    UNROLL for (uint i = 0; i < W; i += N) {
         if (N == 1) { to[i] = float(from[i]); continue; }
         const vec<T, N == 1 ? 2 : N> x = *(const device packed_vec<T, N == 1 ? 2 : N>*)(from + i);
-        for (uint j = 0; j < N; ++j) to[i + j] = float(x[j]);
+        UNROLL for (uint j = 0; j < N; ++j) to[i + j] = float(x[j]);
     }
 }

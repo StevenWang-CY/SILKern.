@@ -54,5 +54,5 @@ def test_exp_is_within_one_ulp_and_exact_at_zero() -> None:
     for _ in range(20_000):
         x = single(rng.uniform(EXP_CUTOFF, 0.0) * rng.random() ** 3)
         want = math.exp(x)
-        low, _, high = _neighbours(single(want))
-        assert abs(exp(x) - want) <= high - low, x
+        _, near, above = _neighbours(single(want))
+        assert abs(exp(x) - want) <= above - near, x

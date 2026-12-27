@@ -31,8 +31,11 @@ from typing import Any
 from silkern import reference
 from silkern.errors import SilkernError
 from silkern.float32 import single
+from silkern.geometry import integer
 
 CHECKS = ("localize", "attention", "degrees", "folded", "batch", "repeat")
+#: The two ways the CUDA backend localizes: one program per row, or tile by tile.
+ARMS = ("row_stable", "tiled_stable")
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,17 +53,24 @@ class Cell:
     value_dim: int = 32
     dtype: str = "float32"
 
+    def __post_init__(self) -> None:
+        for name, value in asdict(self).items():
+            if name != "dtype":
+                integer(name, value)
+
     @property
     def degrees(self) -> tuple[int, ...]:
         return tuple(2**i for i in range(self.strands.bit_length()))
 
 
 #: Widths straddle a chunk (8), a SIMD group (32), one column per thread (256), one
-#: program per row (4096), and the limit; the rest varies everything else.
+#: program per row (4096), and the limit. Heads come alone, in powers of two and in other
+#: numbers per group, and channels up to a cache of latent vectors.
 MATRIX = (
     Cell(width=1, strands=1),
     Cell(width=7, strands=8, heads=4, groups=2, value_dim=64),
     Cell(width=33, block_size=8, interleave=4, strands=4, heads=8, key_dim=64),
+    Cell(width=40, batch=1, heads=9, key_dim=576, value_dim=512, dtype="bfloat16"),
     Cell(width=255, block_size=32, strands=16, heads=3, dtype="bfloat16"),
     Cell(width=257, block_size=64, interleave=2, heads=8, groups=2, dtype="float16"),
     Cell(width=600, block_size=64, key_dim=128, value_dim=96, dtype="bfloat16"),
@@ -158,8 +168,9 @@ class Fixture:
     def __init__(self, cell: Cell, seed: int) -> None:
         self.cell, self.seed, self.rng = cell, seed, random.Random(seed)
         # Whole blocks at every degree, and enough tokens that selections spread over many.
-        span = cell.strands * cell.block_size
-        self.length = span * math.ceil(min(cell.width, 1024) / span)
+        # As many tokens as one span holds follow them, in blocks that are not mapped.
+        self.span = cell.strands * cell.block_size
+        self.length = self.span * math.ceil(min(cell.width, 1024) / self.span)
         self.req_ids = [self.rng.randrange(self.REQUESTS) for _ in range(cell.batch)]
         self.tokens = [self._selection() for _ in range(cell.batch)]
         if cell.batch > 1:  # The last row routes nowhere: no survivors, all zeros.
@@ -170,25 +181,29 @@ class Fixture:
         full = cell.dtype == "float32"
         self.keys = [self._floats(self.length, cell.groups, cell.key_dim, full=full)
                      for _ in range(self.REQUESTS)]
-        self.values = [self._floats(self.length, cell.groups, cell.value_dim, full=full, zeros=0.1)
+        self.values = [self._floats(self.length, cell.groups, cell.value_dim, full=full, sparse=True)
                        for _ in range(self.REQUESTS)]
 
     def _selection(self) -> list[int]:
-        """Unsorted, with repeats, negatives, and positions past the end of the cache."""
+        """Unsorted, with repeats, negatives, and positions that are not mapped or past the table."""
+        dropped = (-1, -7, self.length, self.length + 5, self.length + self.span)
         return [
-            self.rng.randrange(self.length) if self.rng.random() < 0.85
-            else self.rng.choice((-1, -7, self.length, self.length + 5))
+            self.rng.randrange(self.length) if self.rng.random() < 0.85 else self.rng.choice(dropped)
             for _ in range(self.cell.width)
         ]
 
-    def _floats(self, rows: int, middle: int, dim: int, *, full: bool, zeros: float = 0.0) -> list:
-        """Random values: 24-bit significands, or 8-bit ones that every cache dtype can hold."""
-        def draw() -> float:
-            if self.rng.random() < zeros:
+    def _floats(self, rows: int, middle: int, dim: int, *, full: bool, sparse: bool = False) -> list:
+        """Random values: 24-bit significands, or 8-bit ones that every cache dtype can hold.
+
+        In ``sparse`` ones the share of zeros grows with the channel, up to almost all. What
+        is left of a sum after its weight has all but vanished shows in the last channels.
+        """
+        def draw(channel: int) -> float:
+            if sparse and self.rng.random() < channel / dim:
                 return 0.0
             return single(self.rng.gauss(0.0, 1.5)) if full else self.rng.randrange(-255, 256) / 64
 
-        return [[[draw() for _ in range(dim)] for _ in range(middle)] for _ in range(rows)]
+        return [[[draw(c) for c in range(dim)] for _ in range(middle)] for _ in range(rows)]
 
     def split(self, degree: int, rank: int) -> tuple[list, list, list]:
         """``(block_table, keys, values)`` of one rank, scattered over physical blocks."""
@@ -199,7 +214,8 @@ class Fixture:
         size = len(physical) * cell.block_size
         keys = [[[math.nan] * cell.key_dim] * cell.groups for _ in range(size)]
         values = [[[math.nan] * cell.value_dim] * cell.groups for _ in range(size)]
-        table = [physical[r * per_request : (r + 1) * per_request] for r in range(self.REQUESTS)]
+        table = [physical[r * per_request : (r + 1) * per_request] + [-1] * (cell.strands // degree)
+                 for r in range(self.REQUESTS)]
         for request, blocks in enumerate(table):
             for local in range(per_request * cell.block_size):
                 period, lane = divmod(local, cell.interleave)
@@ -345,7 +361,7 @@ class CUDABackend(Backend):
         from silkern import cuda
 
         self.torch, self.api, self.tile_size = torch, cuda, tile_size
-        self.name = "cuda-tiles" if tile_size else "cuda-rows"
+        self.name = ARMS[bool(tile_size)]
         self.device = torch.cuda.get_device_name()
         self.metadata = {"torch": torch.__version__, "triton": cuda.triton.__version__}
 
@@ -440,10 +456,6 @@ class CUDABackend(Backend):
                 "guards": all(bool((edge == 7).all()) for edge in edges)}
 
 
-#: The two ways the CUDA backend localizes: one program per row, or tile by tile.
-ARMS = ("row_stable", "tiled_stable")
-
-
 def cuda_unavailable() -> str | None:
     """Why CUDA cannot be checked here, or None."""
     from silkern.cuda import _load_torch
@@ -507,9 +519,9 @@ def _command_line(
         parser.add_argument("--arm", action="append", choices=ARMS, help="repeatable")
         parser.add_argument("--tile-size", type=int, default=256, help="for tiled_stable")
     options = parser.parse_args(argv)
-    cells = MATRIX if options.batch is None else [replace(c, batch=options.batch) for c in MATRIX]
     more = {"arms": options.arm or ARMS, "tile_size": options.tile_size} if cuda else {}
     try:
+        cells = MATRIX if options.batch is None else [replace(c, batch=options.batch) for c in MATRIX]
         report = check(cells, seed=options.seed, **more)
     except SilkernError as exc:
         parser.error(str(exc))

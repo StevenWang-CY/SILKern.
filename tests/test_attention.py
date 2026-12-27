@@ -110,20 +110,35 @@ def test_nan_in_a_selected_token_reaches_the_output(attending, where, tokens) ->
     assert all(math.isnan(v) for v in attending.tolist(output)[0][0])
 
 
-def test_no_result_is_subnormal(attending) -> None:
-    """Logits that climb in steps over zero values shrink an old value below 2**-126."""
-    dim, climb = 32, (0.0, 30.0, 60.0, 90.0)
-    keys = [[[8.0 * step / dim] * dim] for step in climb for _ in range(8)]
-    values = [[[(-1.0) ** t if t < 8 else 0.0, -0.0] * (dim // 2)] for t in range(32)]
-    values[3] = [[-1.5] * dim]
-    query = [[[0.125] * dim]]
+@pytest.mark.parametrize("strands, levels", [(1, (0, 1, 2)), (4, (0, 2, 1, 2))],
+                         ids=["within a strand", "between strands"])
+@pytest.mark.parametrize("step, kept", [(33.0, True), (37.5, False)],
+                         ids=["2^-95 of it", "2^-108 of it"])
+def test_a_value_that_has_all_but_vanished_is_zero(attending, strands, levels, step, kept) -> None:
+    """No number may come near the subnormal ones. Only the first token has a value; the logits
+    of the others lie up to two steps above its own."""
+    dim, size = 32, 8 * len(levels)
+    level = [levels[t // 8 if strands == 1 else t % strands] for t in range(size)]
+    keys = [[[step * up] * dim] for up in level]
+    values = [[[1.0 if t == 0 else -0.0] * dim] for t in range(size)]
     slots, counts = attending.localize(
-        *(attending.array(x) for x in ([0], [[0]], [list(range(32))])),
-        block_size=32, dcp_size=1, dcp_rank=0, strands=1)
+        *(attending.array(x) for x in ([0], [[0]], [list(range(size))])),
+        block_size=size, dcp_size=1, dcp_rank=0, strands=strands)
+    options = {"parts": 1} if attending.name == "metal" else {}  # The strands meet right there.
     partial = attending.attend(
-        *(attending.array(x, "float32") for x in (query, keys, values)), slots, counts, scale=1.0)
-    for state in (partial, attending.fold(partial)):
-        assert _same(attending.tolist(state.values), [[[[0.0] * dim]]])
+        *(attending.array(x, "float32") for x in ([[[1 / dim] * dim]], keys, values)),
+        slots, counts, scale=1.0, **options)
+    left = attending.tolist(attending.fold(partial).values)[0][0][0]
+    assert left == pytest.approx([math.exp(-2 * step) if kept else 0.0] * dim, rel=1e-6, abs=0)
+    assert all((x > 0.0) is kept for x in attending.tolist(attending.combine(partial))[0][0])
+
+
+@pytest.mark.parametrize("value, output", [(2.0**-99, 2.0**-99), (2.0**-101, 0.0)])
+def test_a_tiny_sum_is_zero_when_it_is_divided(attending, value, output) -> None:
+    one, only = [[[1.0] * 32]], [[[value] * 32]]
+    partial = attending.attend(*(attending.array(x, "float32") for x in (one, one, only)),
+                               attending.array([[0]]), attending.array([[1]]))
+    assert attending.tolist(attending.combine(partial)) == [[[output] * 32]]
 
 
 def test_partials_must_form_a_tree() -> None:

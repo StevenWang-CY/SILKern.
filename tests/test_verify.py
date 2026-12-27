@@ -75,6 +75,22 @@ class Flaky(Backend):
         return self.seen
 
 
+class Unmapped(Backend):
+    """Takes a block that is not mapped for the first one."""
+
+    def localize(self, req_ids, block_table, tokens, **geometry):
+        table = [[max(block, 0) for block in row] for row in block_table]
+        return super().localize(req_ids, table, tokens, **geometry)
+
+
+class Unsettled(Backend):
+    """Keeps what is left of a value after its weight has all but vanished."""
+
+    def combine(self, partials):
+        with patch("silkern.reference.settle", lambda x: x):
+            return super().combine(partials)
+
+
 class HeavyTail(Backend):
     """Gets small weights wrong: logits have to differ by a lot to show it."""
 
@@ -95,6 +111,8 @@ class ManyHeads(Backend):
 
 @pytest.mark.parametrize("mutant, caught", [
     (Backend, set()),
+    (Unmapped, {"localize", "attention"}),
+    (Unsettled, {"attention"}),
     (HeavyTail, {"attention"}),
     (ManyHeads, {"attention"}),
     (Shuffled, {"localize", "attention", "degrees", "repeat"}),
@@ -159,9 +177,10 @@ def test_command_line(capsys, monkeypatch) -> None:
     capsys.readouterr()
     assert status(check(True), "--json") == 0
     assert json.loads(capsys.readouterr().out)["ok"] is True
-    with pytest.raises(SystemExit) as usage:
-        status(check(True), "--arm", "atomic")
-    assert usage.value.code == 2
+    for wrong in (("--arm", "atomic"), ("--batch", "0")):
+        with pytest.raises(SystemExit) as usage:
+            status(check(True), *wrong)
+        assert usage.value.code == 2
 
 
 def test_command_line_options_reach_the_sweep(monkeypatch) -> None:

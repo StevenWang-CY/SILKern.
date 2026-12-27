@@ -10,21 +10,14 @@ records from ``evidence/``; this script measures nothing.
 from __future__ import annotations
 
 import json
-import os
+import math
 import random
-from pathlib import Path
 
-from figure_style import NARROW, ROOT, WIDE, Figure, measure
+from figure_style import NARROW, WIDE, Figure, measure
+from render_tables import EVIDENCE, layers
 
 from silkern import attend_reference, combine_reference, localize_reference
 from silkern.float32 import single
-
-EVIDENCE = Path(os.environ.get("SILKERN_EVIDENCE_DIR") or ROOT / "evidence")
-
-
-def _record(name: str) -> dict:
-    return json.loads((EVIDENCE / name).read_text())
-
 
 # The method: one reduction on 1, 2 and 4 ranks --------------------------------------------
 
@@ -163,8 +156,12 @@ CHART_CSS = (
     ".axis{fill:none;stroke:var(--frame);stroke-width:1.2}"
     ".ours{fill:none;stroke:var(--ours);stroke-width:4.4}"
     ".usual{fill:none;stroke:var(--usual);stroke-width:2.2;stroke-linejoin:round}"
-    ".bar{fill:var(--ours)}"
+    ".faster{fill:var(--ours)}.slower{fill:var(--usual)}"
 )
+
+
+def _queries(count: int) -> str:
+    return "1 query" if count == 1 else f"{count} queries"
 
 
 def _heading(s: Figure, title: str, subtitle: str) -> None:
@@ -173,7 +170,7 @@ def _heading(s: Figure, title: str, subtitle: str) -> None:
 
 
 def render_text() -> None:
-    record = _record("decode-qwen3-1.7b.json")
+    record = json.loads((EVIDENCE / "decode-qwen3-1.7b.json").read_text())
     total, steps = record["requests"], record["steps"]
     counts = {name: arm["identical_after_step"] for name, arm in record["arms"].items()}
     assert all(counts[f"strands/{ranks}"] == [total] * steps for ranks in (2, 4, 8))
@@ -220,57 +217,56 @@ def render_text() -> None:
 
 
 def render_cost() -> None:
-    panels = [
-        (f"{name}, against {framework}", [
-            (row, row["arms"]["gather_sdpa"]["us"] / row["arms"]["silkern"]["us"])
-            for row in _record(record)["layer"]])
-        for name, framework, record in (
-            ("Apple M5 Max", "MLX", "cost-apple-m5-max.json"),
-            ("NVIDIA T4", "PyTorch", "cost-nvidia-t4.json"))
-    ]
-    names = [
-        f"{row['batch']} × {row['width']}" + (", float32" if row["dtype"] == "float32" else "")
-        for row, _ in panels[0][1]
-    ]
+    panels = [(f"{name}, against {framework}", layers(device)) for name, framework, device in (
+        ("Apple M5 Max", "MLX", "apple-m5-max"), ("NVIDIA T4", "PyTorch", "nvidia-t4"))]
     title = "Speed of one sparse-attention layer"
-    subtitle = "against gathering first  •  rows: queries × tokens"
-    description = "Speedup of SILKern over gathering first. " + " ".join(
-        f"{heading}: " + ", ".join(
-            f"{name}, {speedup:.1f} times" for name, (_, speedup) in zip(names, rows, strict=True)) + "."
+    subtitle = "SILKern against gathering the keys and values first"
+    description = subtitle + ". " + " ".join(
+        f"{heading}: " + "; ".join(
+            f"{model} with {_queries(n)}, {gathering / ours:.1f} times as fast"
+            for model, n, gathering, ours in rows) + "."
         for heading, rows in panels)
-    longest = [max(speedup for _, speedup in rows) for _, rows in panels]
-    start = 34 + max(map(measure, names))  # where the bars begin, right of their names
+    doublings = [math.log2(gathering / ours) for _, rows in panels for *_, gathering, ours in rows]
+    slowest, fastest = min(doublings), max(doublings)
+    value, count = 44, measure("8 queries")  # room for a bar's value, and for a row's name
 
-    def draw(s: Figure, left: float, y: float, rows: list, unit: float, *, named: bool = True) -> float:
-        bottom = y + 34 * len(rows)
-        s.line([(left + unit, y), (left + unit, bottom + 8)])
-        s.text(left + unit, bottom + 27, "same speed", "mute", anchor="middle")
-        for i, (name, (_, speedup)) in enumerate(zip(names, rows, strict=True)):
-            middle = y + 34 * (i + 0.5)
-            s.rect(left, middle - 10, speedup * unit, 20, "bar")
-            s.text(left + speedup * unit + 8, middle + 6, f"{speedup:.1f}×")
-            if named:
-                s.text(left - 14, middle + 6, name, anchor="end")
-        s.line([(left, y), (left, bottom)], "axis")
+    def draw(s: Figure, left: float, right: float, y: float, rows: list, names: float | None) -> float:
+        """Bars that leave the line of equal speed: to the right where SILKern is faster."""
+        unit = (right - left - 2 * value) / (fastest - slowest)
+        equal = left + value - slowest * unit
+        bottom = y + 27 * len(rows) + 12 * (len(rows) // 2 - 1)
+        for i, (model, n, gathering, ours) in enumerate(rows):
+            middle = y + 27 * (i + 0.5) + 12 * (i // 2)
+            end = equal + math.log2(gathering / ours) * unit
+            s.rect(min(equal, end), middle - 9, abs(end - equal), 18, "faster" if end > equal else "slower")
+            s.text(end + (8 if end > equal else -8), middle + 6, f"{gathering / ours:.1f}×",
+                   anchor="start" if end > equal else "end")
+            if names is not None:
+                s.text(names + count, middle + 6, _queries(n), "soft", anchor="end")
+                if i % 2 == 0:
+                    s.text(names - 18, middle + 6, model, anchor="end")
+        s.line([(equal, y - 4), (equal, bottom + 6)], "axis")
+        s.text(equal, bottom + 25, "same speed", "mute", anchor="middle")
         return bottom
 
-    s = Figure(WIDE, 340, title, description, CHART_CSS)
+    longest = max(measure(model) for model, *_ in panels[0][1])
+    s = Figure(WIDE, 400, title, description, CHART_CSS)
     _heading(s, title, subtitle)
-    value, gap = 50, 34  # room for the value after the longest bar, and between the panels
-    unit = (WIDE - start - 2 * value - gap - 10) / sum(longest)  # one scale for both
-    left = start
-    for (heading, rows), most in zip(panels, longest, strict=True):
-        s.text(left, 102, heading)
-        draw(s, left, 120, rows, unit, named=left == start)
-        left += most * unit + value + gap
+    names = 16 + longest + 18
+    start = names + count + 14
+    half = (WIDE - 10 - start) / 2
+    for i, (heading, rows) in enumerate(panels):
+        left = start + i * half
+        s.text(left + half / 2, 102, heading, anchor="middle")
+        draw(s, left, left + half, 122, rows, names if i == 0 else None)
     s.save("fig-cost.svg")
 
-    n = Figure(NARROW, 590, title, description, CHART_CSS)
+    n = Figure(NARROW, 726, title, description, CHART_CSS)
     _heading(n, title, subtitle)
     y = 102
     for heading, rows in panels:
-        n.text(16, y, heading)
-        y = draw(n, start, y + 16, rows, (NARROW - 10 - start - value) / max(longest)) + 74
+        n.text(NARROW / 2, y, heading, anchor="middle")
+        y = draw(n, start - 6, NARROW - 4, y + 20, rows, names - 6) + 72
     n.save("fig-cost-narrow.svg")
 
 

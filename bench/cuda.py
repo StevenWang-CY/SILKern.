@@ -20,6 +20,7 @@ import torch
 import triton
 import triton.language as tl
 
+from bench.cost import BLOCK_SIZE, QUERIES, SHAPES, TOKENS, WIDTH, Shape, show
 from silkern import (
     Partial,
     __version__,
@@ -29,8 +30,6 @@ from silkern import (
     localize_reference,
 )
 from silkern.cuda import _map
-
-BLOCK_SIZE, TOKENS = 64, 8192
 
 
 @triton.jit
@@ -120,20 +119,24 @@ def localization(batch: int, width: int, ranks: int = 2) -> dict:
     }
 
 
-def layer(batch: int, heads: int, groups: int, dim: int, width: int, dtype: torch.dtype) -> dict:
-    """A sparse-attention layer on one rank: SILKern against gathering and PyTorch attention."""
+def layer(shape: Shape, batch: int) -> dict:
+    """A sparse-attention layer on one rank: SILKern against gathering and PyTorch's attention.
+
+    Every query belongs to a request of its own, with ``TOKENS`` cached tokens.
+    """
+    model, heads, groups, key_dim, value_dim = shape
     generator = torch.Generator("cuda").manual_seed(0)
-    blocks = TOKENS // BLOCK_SIZE
+    size = batch * TOKENS
 
     def normal(*shape):
         return torch.randn(*shape, generator=generator, device="cuda")
 
-    keys, values = (normal(TOKENS, groups, dim).to(dtype) for _ in "kv")
-    queries = normal(batch, heads, dim)
-    table = torch.randperm(blocks, generator=generator, device="cuda").int()[None]
-    req_ids = torch.zeros(batch, dtype=torch.int32, device="cuda")
+    keys, values = (normal(size, groups, dim).half() for dim in (key_dim, value_dim))
+    queries = normal(batch, heads, key_dim)
+    table = torch.randperm(size // BLOCK_SIZE, generator=generator, device="cuda").int().view(batch, -1)
+    req_ids = torch.arange(batch, dtype=torch.int32, device="cuda")
     tokens = torch.stack([
-        torch.randperm(TOKENS, generator=generator, device="cuda")[:width] for _ in range(batch)
+        torch.randperm(TOKENS, generator=generator, device="cuda")[:WIDTH] for _ in range(batch)
     ]).int()
     geometry = dict(block_size=BLOCK_SIZE, dcp_size=1, dcp_rank=0)
 
@@ -141,29 +144,39 @@ def layer(batch: int, heads: int, groups: int, dim: int, width: int, dtype: torc
         return torch.empty(shape, dtype=kind, device="cuda")
 
     chosen = (torch.empty_like(tokens), empty(batch, 32, kind=torch.int32))
-    partial = Partial(empty(32, batch, heads, dim), empty(32, batch, heads), empty(32, batch, heads))
-    output = empty(batch, heads, dim)
+    partial = Partial(
+        empty(32, batch, heads, value_dim), empty(32, batch, heads), empty(32, batch, heads))
+    output = empty(batch, heads, value_dim)
 
     def silkern():
         slots, counts = localize_cuda(req_ids, table, tokens, **geometry, strands=32, out=chosen)
-        return combine_cuda([attend_cuda(queries, keys, values, slots, counts, out=partial)], out=output)
+        return combine_cuda(attend_cuda(queries, keys, values, slots, counts, out=partial), out=output)
 
-    shared = heads // groups
+    def gathered(attention):
+        """The fastest of five ways to gather that we tried. Every token is valid: no mask.
 
-    def gathered():
-        """The fastest of four ways to gather that we tried. Every token is valid: no mask."""
+        Heads that share keys and values are queries of one head: one matrix product.
+        """
         slots, _ = localize_cuda(req_ids, table, tokens, **geometry)
-        k, v = (x.index_select(0, slots.flatten()).view(batch, width, groups, dim).transpose(1, 2)
+        k, v = (x.index_select(0, slots.flatten()).view(batch, WIDTH, groups, -1).transpose(1, 2)
                 for x in (keys, values))
-        q = queries.to(dtype).view(batch, groups, shared, dim)
-        return torch.nn.functional.scaled_dot_product_attention(q, k, v).reshape(batch, heads, dim)
+        q = queries.half().view(batch, groups, heads // groups, key_dim)
+        return attention(q, k, v).reshape(batch, heads, value_dim)
 
-    want, got = gathered().float(), silkern()
-    error = (want - got).abs().max().item()
-    assert error < (2e-2 if dtype != torch.float32 else 1e-4), error
-    return {"batch": batch, "heads": heads, "groups": groups, "dim": dim, "width": width,
-            "dtype": str(dtype).removeprefix("torch."), "max_difference": error,
-            "arms": measure({"silkern": silkern, "gather_sdpa": gathered})}
+    def products(q, k, v):
+        logits = q * key_dim**-0.5 @ k.transpose(-1, -2)
+        return torch.softmax(logits, -1, dtype=torch.float32).half() @ v
+
+    arms = {
+        "silkern": silkern,
+        "gather_sdpa": lambda: gathered(torch.nn.functional.scaled_dot_product_attention),
+        "gather_matmul": lambda: gathered(products),
+    }
+    want, *others = (arm() for arm in arms.values())
+    error = max((want - other).abs().max().item() for other in others)
+    assert error < 2e-2, error
+    return {**shape._asdict(), "batch": batch, "width": WIDTH, "dtype": "float16",
+            "max_difference": error, "arms": measure(arms)}
 
 
 def main() -> None:
@@ -174,20 +187,9 @@ def main() -> None:
         "silkern": __version__, "device": torch.cuda.get_device_name(),
         "torch": torch.__version__, "triton": triton.__version__,
         "localization": [localization(b, k) for b in (1, 32, 256) for k in (512, 2048)],
-        "layer": [
-            layer(b, 16, 8, 128, k, dtype)
-            for b, k, dtype in ((1, 2048, torch.float16), (8, 2048, torch.float16),
-                                (32, 2048, torch.float16), (8, 512, torch.float16),
-                                (8, 2048, torch.float32))
-        ],
+        "layer": [layer(shape, batch) for shape in SHAPES for batch in QUERIES],
     }
-    for section in ("localization", "layer"):
-        for row in report[section]:
-            timings = "  ".join(f"{k} {v['us']:.1f} ({v['median_us']:.1f})" for k, v in row["arms"].items())
-            print(f"{section}: batch {row['batch']}, width {row['width']}"
-                  f"{', ' + row['dtype'] if 'dtype' in row else ''}: {timings} us"
-                  + (f"; atomic orders {row['atomic_orders_in_20_calls']}/20"
-                     if "atomic_orders_in_20_calls" in row else ""), flush=True)
+    show(report)
     if options.output:
         options.output.write_text(json.dumps(report, indent=1) + "\n")
 
