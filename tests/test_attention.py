@@ -165,12 +165,13 @@ def test_counts_that_localize_never_returns_are_refused(attending, segments) -> 
 @pytest.mark.parametrize("cell", [cell for cell in MATRIX if 200 < cell.width < 4096],
                          ids=lambda cell: f"{cell.width}-{cell.dtype}")
 def test_every_strand_has_the_bits_of_the_reference(attending, cell) -> None:
-    """Before anything is folded, where a difference could still round away."""
+    """And so has their fold. In the output, a difference could have been rounded away."""
     fixture = Fixture(cell, 9)
     options = {"parts": cell.strands} if attending.name == "metal" else {}
-    for ours, right in zip(_attend(attending, fixture, 1, **options)[0],
-                           _attend(Backend(), fixture, 1)[0], strict=True):
-        assert _same(attending.tolist(ours), right)
+    (strands,), (right,) = _attend(attending, fixture, 1, **options), _attend(Backend(), fixture, 1)
+    for pair in (strands, right), (attending.fold(strands), Backend().fold(right)):
+        for ours, want in zip(*pair, strict=True):
+            assert _same(attending.tolist(ours), want)
 
 
 def test_every_weight_has_the_bits_of_the_reference(attending) -> None:

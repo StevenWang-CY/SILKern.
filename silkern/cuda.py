@@ -245,7 +245,7 @@ if triton is not None:
             # Past the end a weight and its values are zero, so those tokens change nothing.
             inside = base + member < length
             slot = tl.load(chosen + base + member, mask=inside, other=0).to(tl.int64)
-            key = keys + slot * key_step + group * key_gap
+            key = keys + slot * key_step + group.to(tl.int64) * key_gap
             sums = tl.zeros([SHARED, 8, 32], dtype=tl.float32)
             for first in tl.static_range(0, RUN, LOAD):
                 at = lane[:, None] * RUN + first + tl.arange(0, LOAD)[None, :]
@@ -255,7 +255,7 @@ if triton is not None:
             logits = tl.where(inside[None, :], _fold_lanes(sums, one), float("-inf"))
             top = tl.maximum(peak, tl.max(logits, axis=1))
             share, rescale = _weight_of(logits - top[:, None]), _weight_of(peak - top)
-            value = values + slot * value_step + group * value_gap
+            value = values + slot * value_step + group.to(tl.int64) * value_gap
             rows = tl.load(value[None, :] + channel[:, None],
                            mask=inside[None, :] & (channel[:, None] < VALUE_DIM), other=0.0)
             # In the other order, wide heads run out of registers.
