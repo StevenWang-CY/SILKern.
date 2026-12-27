@@ -1,4 +1,4 @@
-"""What each step costs per layer on Apple silicon.
+"""What a sparse-attention layer costs on Apple silicon.
 
 A decode step evaluates many layers in one command buffer, so a synchronized call to one
 layer mostly measures the round trip to the GPU. This benchmark builds chains of 8 and of
@@ -21,7 +21,7 @@ from pathlib import Path
 import mlx.core as mx
 
 from bench.cost import BLOCK_SIZE, QUERIES, SHAPES, TOKENS, WIDTH, Shape, show
-from silkern import __version__, attend_mlx, combine_mlx, localize_mlx, localize_reference
+from silkern import __version__, attend_mlx, combine_mlx, localize_mlx
 
 SHORT, LONG = 8, 40
 
@@ -61,57 +61,6 @@ def measure(layers: dict[str, Callable], state: mx.array, *, seconds: float) -> 
     }
 
 
-def starting(seconds: float) -> dict:
-    """What a kernel costs before it does anything, when it waits for the one before it."""
-    kernel = mx.fast.metal_kernel(
-        name="nothing", input_names=["x"], output_names=["y"], source="y[0] = x[0];")
-
-    def nothing(x: mx.array) -> mx.array:
-        return kernel(inputs=[x], grid=(1, 1, 1), threadgroup=(1, 1, 1),
-                      output_shapes=[x.shape], output_dtypes=[x.dtype])[0]
-
-    both = measure({"nothing": nothing}, mx.zeros((1,)), seconds=seconds)["nothing"]
-    return {field: value / 2 for field, value in both.items()}  # The other kernel is chain's sum.
-
-
-def by_operations(req_ids, table, tokens, *, ranks: int) -> tuple[mx.array, mx.array]:
-    """The baseline for localization: rank 0 of ``ranks`` from MLX's own operations."""
-    batch, width = tokens.shape
-    period, owner = tokens // ranks, tokens % ranks
-    block = period // BLOCK_SIZE
-    physical = table[req_ids[:, None], mx.minimum(block, table.shape[1] - 1)]
-    valid = (tokens >= 0) & (owner == 0) & (block < table.shape[1]) & (physical >= 0)
-    slot = mx.where(valid, physical * BLOCK_SIZE + period % BLOCK_SIZE, -1)
-    kept = valid.astype(mx.int32)
-    count, before = kept.sum(axis=1), mx.cumsum(kept, axis=1) - kept
-    # Survivors take the front in order; the rest take the distinct places behind them.
-    place = mx.where(valid, before, count[:, None] + mx.arange(width)[None] - before)
-    return mx.put_along_axis(mx.full(tokens.shape, -1), place, slot, axis=1), count
-
-
-def localization(batch: int, width: int, seconds: float, ranks: int = 2) -> dict:
-    key = mx.random.key(batch + width)
-    per_rank = TOKENS * 2 // (ranks * BLOCK_SIZE)
-    table = mx.stack([mx.random.permutation(4096, key=k)[:per_rank] for k in mx.random.split(key, 4)])
-    table = table.astype(mx.int32)
-    req_ids = mx.arange(batch) % 4
-    tokens = mx.random.randint(0, TOKENS * 2, (batch, width), key=key)
-    geometry = dict(block_size=BLOCK_SIZE, dcp_size=ranks, dcp_rank=0)
-    want = localize_reference(req_ids.tolist(), table.tolist(), tokens.tolist(), **geometry)
-    arms = {
-        "silkern": lambda t: localize_mlx(req_ids, table, t, **geometry),
-        "silkern_32_strands": lambda t: localize_mlx(req_ids, table, t, **geometry, strands=32),
-        "mlx_operations": lambda t: by_operations(req_ids, table, t, ranks=ranks),
-    }
-    for name in ("silkern", "mlx_operations"):
-        slots, counts = arms[name](tokens)
-        assert (slots.tolist(), counts.tolist()) == want, name
-    # The next layer's tokens depend on this layer's result but keep their values.
-    layers = {name: lambda t, arm=arm: mx.minimum(arm(t)[0][:, :1], 0) * 0 for name, arm in arms.items()}
-    return {"batch": batch, "width": width, "ranks": ranks,
-            "arms": measure(layers, tokens, seconds=seconds)}
-
-
 def layer(shape: Shape, batch: int, seconds: float) -> dict:
     """A sparse-attention layer on one rank: SILKern against what MLX's own attention can do.
 
@@ -120,9 +69,8 @@ def layer(shape: Shape, batch: int, seconds: float) -> dict:
     model, heads, groups, key_dim, value_dim = shape
     keys = mx.random.split(mx.random.key(0), 4 + batch)
     size = batch * TOKENS
-    k_cache, v_cache = (
-        mx.random.normal((size, groups, dim), dtype=mx.float16, key=key)
-        for dim, key in zip((key_dim, value_dim), keys, strict=False))
+    caches = [mx.random.normal((size, groups, key_dim), dtype=mx.float16, key=key)
+              for key in (keys[:2] if value_dim == key_dim else keys[:1])]
     queries = mx.random.normal((batch, heads, key_dim), key=keys[2])
     table = mx.random.permutation(size // BLOCK_SIZE, key=keys[3]).reshape(batch, -1)
     req_ids = mx.arange(batch)
@@ -132,19 +80,20 @@ def layer(shape: Shape, batch: int, seconds: float) -> dict:
     # The same cache with the tokens of a query side by side, as a mask over them needs it.
     whole = [mx.contiguous(mx.unflatten(cache, 0, (-1, BLOCK_SIZE))[table]
                            .reshape(batch, TOKENS, groups, -1).transpose(0, 2, 1, 3))
-             for cache in (k_cache, v_cache)]
-    mx.eval(k_cache, v_cache, whole, queries, table, tokens)
+             for cache in caches]
+    mx.eval(caches, whole, queries, table, tokens)
 
     def chosen(x: mx.array) -> mx.array:
         return tokens + (x[:, :1, 0] * 0).astype(mx.int32)  # Every layer selects anew.
 
     def silkern(x: mx.array) -> mx.array:
         slots, counts = localize_mlx(req_ids, table, chosen(x), **geometry, strands=32)
-        return combine_mlx(attend_mlx(x, k_cache, v_cache, slots, counts))
+        return combine_mlx(attend_mlx(x, caches[0], caches[-1], slots, counts))[..., :value_dim]
 
-    def attention(x: mx.array, at_once: int, k: mx.array, v: mx.array, **options) -> mx.array:
+    def attention(x: mx.array, at_once: int, *cached: mx.array, **options) -> mx.array:
         """MLX's own. Heads that share keys and values can be queries of one head, ``at_once``."""
         q = x.reshape(batch, -1, at_once, key_dim).astype(mx.float16)
+        k, v = cached[0], cached[-1][..., :value_dim]
         output = mx.fast.scaled_dot_product_attention(q, k, v, scale=key_dim**-0.5, **options)
         return output.reshape(batch, heads, value_dim).astype(mx.float32)
 
@@ -153,7 +102,7 @@ def layer(shape: Shape, batch: int, seconds: float) -> dict:
         slots, _ = localize_mlx(req_ids, table, chosen(x), **geometry)
         return attention(x, at_once, *(
             mx.take(cache.reshape(size, -1), slots, axis=0)
-            .reshape(batch, WIDTH, groups, -1).transpose(0, 2, 1, 3) for cache in (k_cache, v_cache)))
+            .reshape(batch, WIDTH, groups, -1).transpose(0, 2, 1, 3) for cache in caches))
 
     def masked(x: mx.array) -> mx.array:
         """Nothing is copied: every cached token is read, and a mask hides those not selected."""
@@ -184,16 +133,13 @@ def layer(shape: Shape, batch: int, seconds: float) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("--seconds", type=float, default=20, help="for each row of the record")
+    parser.add_argument("--seconds", type=float, default=20, help="for each layer")
     parser.add_argument("--output", type=Path)
     options = parser.parse_args()
-    each = options.seconds
     report = {
         "silkern": __version__, "device": mx.device_info(mx.gpu)["device_name"],
         "mlx": mx.__version__, "platform": platform.platform(),
-        "starting_a_kernel": starting(each),
-        "localization": [localization(b, k, each) for b in (1, 32, 256) for k in (512, 2048)],
-        "layer": [layer(shape, batch, each) for shape in SHAPES for batch in QUERIES],
+        "layer": [layer(shape, batch, options.seconds) for shape in SHAPES for batch in QUERIES],
     }
     show(report)
     if options.output:

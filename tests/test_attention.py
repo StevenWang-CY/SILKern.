@@ -8,8 +8,8 @@ import random
 import pytest
 
 from silkern import Partial, SilkernError, combine_reference
-from silkern.float32 import single
-from silkern.verify import Backend, Cell, Fixture, _same
+from silkern.float32 import exp, single
+from silkern.verify import MATRIX, Backend, Cell, Fixture, _same
 
 
 def _attend(backend, fixture, degree, *, strands="cell", **options):
@@ -154,9 +154,35 @@ def test_unsupported_shapes_are_refused(attending, change) -> None:
         _attend(attending, Fixture(Cell(width=4, batch=1, **change), 0), 1)
 
 
-def test_backends_agree_with_the_reference_partial_by_partial(attending) -> None:
-    fixture = Fixture(Cell(width=130, batch=2, heads=4, groups=2, dtype="bfloat16"), 9)
-    for ours, right in zip(_attend(attending, fixture, 2), _attend(Backend(), fixture, 2), strict=True):
-        ours, right = attending.fold(ours), Backend().fold(right)
-        for a, b in zip(ours, right, strict=True):
-            assert _same(attending.tolist(a), b)
+@pytest.mark.parametrize("segments", [3, 6, 64])
+def test_counts_that_localize_never_returns_are_refused(attending, segments) -> None:
+    ones = attending.array([[[1.0] * 32]], "float32")
+    with pytest.raises(SilkernError, match="segments"):
+        attending.attend(ones, ones, ones, attending.array([[0]]),
+                         attending.array([[1] + [0] * (segments - 1)]))
+
+
+@pytest.mark.parametrize("cell", [cell for cell in MATRIX if 200 < cell.width < 4096],
+                         ids=lambda cell: f"{cell.width}-{cell.dtype}")
+def test_every_strand_has_the_bits_of_the_reference(attending, cell) -> None:
+    """Before anything is folded, where a difference could still round away."""
+    fixture = Fixture(cell, 9)
+    options = {"parts": cell.strands} if attending.name == "metal" else {}
+    for ours, right in zip(_attend(attending, fixture, 1, **options)[0],
+                           _attend(Backend(), fixture, 1)[0], strict=True):
+        assert _same(attending.tolist(ours), right)
+
+
+def test_every_weight_has_the_bits_of_the_reference(attending) -> None:
+    """Token ``t`` of a row has a logit of our choice and the value 1 in channel ``t`` alone."""
+    rng, rows = random.Random(3), 500
+    logits = [[0.0] + [single(rng.uniform(-40, 0)) for _ in range(7)] for _ in range(rows)]
+    keys = [[[logit] + [0.0] * 31] for row in logits for logit in row]
+    values = [[[float(channel == t) for channel in range(32)]] for _ in range(rows) for t in range(8)]
+    partial = attending.attend(
+        attending.array([[[1.0] + [0.0] * 31]] * rows, "float32"),
+        attending.array(keys, "float32"), attending.array(values, "float32"),
+        attending.array([list(range(8 * row, 8 * row + 8)) for row in range(rows)]),
+        attending.array([[8]] * rows), scale=1.0)
+    weights = [head[0][:8] for head in attending.tolist(partial.values)[0]]
+    assert _same(weights, [[exp(logit) for logit in row] for row in logits])

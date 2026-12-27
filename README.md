@@ -41,8 +41,9 @@ tokens. With SILKern none does.
 </picture>
 
 **It reads the cache in place.** In MLX or PyTorch, the selected keys and values are usually copied
-into a buffer first. SILKern does not need the copy, which makes a layer faster for three of these
-four models. In DeepSeek-V3.2, 128 heads share one small copy, and copying wins.
+into a buffer first. Without the copy, a layer is faster for the attention shapes of three Qwen
+models. In DeepSeek-V3.2, the one model here that selects tokens this way itself, 128 heads share
+one small copy, and SILKern takes two to five times as long.
 
 <picture>
   <source media="(max-width: 767px)" srcset="assets/fig-cost-narrow.svg">

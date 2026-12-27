@@ -11,7 +11,8 @@ SILKern now computes the attention, not only the addresses. Its output has the s
   in place and reduce the selected tokens in strands that never span two ranks.
 - `strands=` for `localize`, which groups the slots of a row by strand.
 - A reference with exact float32 arithmetic. Backends must match it bit for bit.
-- `out=` buffers for every CUDA function, so all three steps fit in one CUDA graph.
+- `out=` buffers for every CUDA function, so all three steps fit in one CUDA graph. A cache may be a
+  view whose rows lie apart.
 - `bench/decode.py`, which decodes with a real model on several numbers of ranks and compares the
   text.
 

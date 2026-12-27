@@ -8,8 +8,12 @@ BLOCK_SIZE, TOKENS, WIDTH = 64, 32768, 2048  # tokens in a block, in a query's c
 
 
 class Shape(NamedTuple):
-    """The attention of a released model. ``groups`` is the number of heads that keys and
-    values have; the others share them."""
+    """The attention of a released model.
+
+    ``groups`` is the number of heads that keys and values have; the others share them. With
+    fewer channels for values than for keys, one latent vector holds both: the values are its
+    first channels.
+    """
 
     model: str
     heads: int
@@ -29,8 +33,7 @@ QUERIES = (1, 8)
 
 def show(report: dict[str, Any]) -> None:
     """Microseconds of every arm: the fastest and, in brackets, the median evaluation."""
-    for section in ("localization", "layer"):
-        for row in report[section]:
-            timings = "  ".join(
-                f"{name} {arm['us']:.1f} ({arm['median_us']:.1f})" for name, arm in row["arms"].items())
-            print(f"{section}: {row.get('model', '')} {row['batch']} x {row['width']}: {timings} us")
+    for row in report["layer"]:
+        timings = "  ".join(
+            f"{name} {arm['us']:.1f} ({arm['median_us']:.1f})" for name, arm in row["arms"].items())
+        print(f"{row['model']}, {row['batch']} queries: {timings} us")

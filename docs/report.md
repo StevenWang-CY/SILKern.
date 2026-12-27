@@ -63,6 +63,8 @@ the wire would make the output depend on the number of ranks again.
 
 **Localize** maps each selected position to its slot in the rank's paged cache, or drops it, and
 groups the slots by strand. A prefix sum over the counts of each strand gives every slot its place.
+The strands are also what runs in parallel on one GPU: each is a SIMD group on Metal and a program
+on CUDA.
 
 **Attend** reads keys and values where they are. Gathering first moves them three times: read from
 the cache, written to a buffer, read again. A strand is summed eight tokens at a time against a
@@ -100,9 +102,10 @@ hiding the others behind a mask instead takes longer than gathering.
 </picture>
 
 Reading in place wins where few heads share keys and values, because gathering then moves many bytes
-for each head. In DeepSeek-V3.2 all 128 heads share one set of latent vectors. One small copy serves
-them all, and the framework multiplies it by their queries in half precision, which is faster than
-SILKern's float32 sums.
+for each head. DeepSeek-V3.2, the only one of the four that selects tokens this way itself, is the
+opposite case. It stores one latent vector for each token, which all 128 heads use as key and as
+value. One small copy serves them all, and the framework multiplies it by their queries in half
+precision, which is faster than SILKern's float32 sums.
 
 Microseconds per layer, gathering first → SILKern:
 
@@ -139,6 +142,7 @@ fixing the arithmetic in the same way [[10]](#references).
 - Another number of strands is another way to add, with other bits. Choose it once.
 - Only attention is covered. The selection, the projections and the sampler must not depend on the
   number of ranks either.
+- The kernels compute the forward pass and no gradients.
 - Apple GPUs flush subnormal numbers. Equal bits between them and other devices need nonzero inputs
   of at least 2<sup>-20</sup> in magnitude.
 - In every measurement the ranks shared one GPU. The time of a collective between GPUs is not

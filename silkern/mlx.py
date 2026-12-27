@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from silkern.errors import SilkernError
 from silkern.geometry import INT32_MAX, MAX_ROW_WIDTH, Geometry, integer
-from silkern.reference import LANES, Partial
+from silkern.reference import Partial, check_attention
 
 if TYPE_CHECKING:
     import mlx.core as mx
@@ -232,10 +232,8 @@ def attend_mlx(
         raise SilkernError("keys and values must be one cache whose key_dim matches queries")
     if rows != batch or lengths != batch:
         raise SilkernError("slots and counts must have one row per query")
-    if heads % groups or key_dim % LANES or value_dim % LANES:
-        raise SilkernError(
-            f"heads must be a multiple of groups, and key_dim and value_dim of {LANES}"
-        )
+    check_attention(
+        heads=heads, groups=groups, key_dim=key_dim, value_dim=value_dim, segments=segments)
     message = 4 * value_dim + 8  # what one strand hands to another, in bytes
     if message > _THREADGROUP_BYTES:
         raise SilkernError("value_dim must be at most 8160")

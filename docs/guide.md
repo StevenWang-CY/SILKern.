@@ -36,6 +36,9 @@ assert attention(1) == attention(2) == attention(4) == attention(8)
 keep it everywhere the results must agree: samplers, trainers, tests. 32 is a good choice. More
 strands also mean more parallel work on one GPU.
 
+The kernels compute no gradients. A trainer can use them wherever it recomputes what a sampler saw,
+but not in the pass it differentiates.
+
 Call `localize` without `strands` if you only need slots for another attention kernel.
 
 ## Apple silicon
@@ -67,7 +70,8 @@ if mx.metal.is_available():
 - `localize_mlx` runs a Metal kernel on a GPU stream and MLX's own operations on a CPU
   stream. Attention needs Metal.
 - Pass the whole cache. MLX copies a slice whose rows are not contiguous before a kernel
-  can read it, which costs more than the attention.
+  can read it, which costs more than the attention. If one latent vector holds keys and values, pass
+  it as both and drop the extra channels of the output.
 - In threads, give each worker a stream from `mx.new_thread_local_stream` through `stream=`.
 - `mx.compile` works. `shapeless=True` is refused by MLX, because it would replay the first
   call's shapes.
@@ -128,7 +132,8 @@ graph.replay()
 - Update inputs in place between replays; a graph reads the same addresses every time.
 - Keep Python's garbage collector off during capture. If it frees any loaded Triton kernel,
   the graph becomes invalid.
-- Tensors must be contiguous and int32 or floating point as in the [contract](contract.md).
+- Tensors must be contiguous. Only `keys` and `values` may be views whose rows lie apart:
+  `cache.transpose(0, 1)` of a cache that stores heads before tokens, or `latent[..., :512]`.
 - Rows wider than 4096 are localized in tiles. Pass `workspace=`, sized by
   `silkern.cuda.workspace_shape`, to keep that free of allocation too.
 
@@ -181,8 +186,9 @@ distributed selector merges its candidates differently, sort each row before loc
 
 ## Relation to vLLM
 
-`localize` without `strands` returns what vLLM's `triton_filter_and_convert_dcp_index` returns
-with `return_valid_counts=True`: the same slots, in the same order, for rows up to 4096 wide.
+On two or more ranks, `localize` without `strands` returns what vLLM's
+`triton_filter_and_convert_dcp_index` returns with `return_valid_counts=True`: the same slots, in the
+same order, for rows up to 4096 wide. On a single rank vLLM leaves every slot in its column.
 vLLM has localized such rows with one program each since
 [#50365](https://github.com/vllm-project/vllm/pull/50365), and so it does wider ones whose width is a
 power of two. Other wide rows still reserve space with an atomic, whose order changes from run to
@@ -207,4 +213,5 @@ found no backend.
 | `key_dim and value_dim of 32` | Dimensions are cut into 32 equal runs; pad smaller heads with zeros and pass their own `scale` |
 | `attention needs a Metal GPU stream` | The call resolved to a CPU stream; pass `stream=mx.gpu` |
 | `must be contiguous and resolved` | Call `.contiguous()` or `.resolve_neg()` before binding a CUDA tensor |
+| `requires a gradient, which the kernels do not compute` | Call the kernels under `torch.no_grad()` |
 | `Triton is unavailable; ...` | The message ends with the import error of your installation |

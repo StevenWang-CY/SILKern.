@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from silkern.errors import SilkernError
 from silkern.geometry import MAX_ROW_WIDTH, Geometry, integer
-from silkern.reference import LANES, Partial
+from silkern.reference import LANES, Partial, check_attention
 
 if TYPE_CHECKING:
     from torch import Tensor
@@ -215,10 +215,13 @@ if triton is not None:
 
     @triton.jit
     def _attend(queries, keys, values, slots, counts, out_values, out_weight, out_peak,
-                width, heads, groups, segments, scale, one, KEY_DIM: tl.constexpr,
-                VALUE_DIM: tl.constexpr, CHANNELS: tl.constexpr, SHARED: tl.constexpr,
-                LOAD: tl.constexpr):
-        """One program reduces one strand for ``SHARED`` heads that read the same cache rows."""
+                width, heads, groups, segments, key_step, key_gap, value_step, value_gap, scale, one,
+                KEY_DIM: tl.constexpr, VALUE_DIM: tl.constexpr, CHANNELS: tl.constexpr,
+                SHARED: tl.constexpr, LOAD: tl.constexpr):
+        """One program reduces one strand for ``SHARED`` heads that read the same cache rows.
+
+        Slots of the cache lie a ``step`` apart, and the groups of a slot a ``gap``.
+        """
         row, segment = tl.program_id(0).to(tl.int64), tl.program_id(2)
         # A group's heads come SHARED at a time. If they do not come out even, the last one
         # is computed more than once.
@@ -242,7 +245,7 @@ if triton is not None:
             # Past the end a weight and its values are zero, so those tokens change nothing.
             inside = base + member < length
             slot = tl.load(chosen + base + member, mask=inside, other=0).to(tl.int64)
-            key = keys + (slot * groups + group) * KEY_DIM
+            key = keys + slot * key_step + group * key_gap
             sums = tl.zeros([SHARED, 8, 32], dtype=tl.float32)
             for first in tl.static_range(0, RUN, LOAD):
                 at = lane[:, None] * RUN + first + tl.arange(0, LOAD)[None, :]
@@ -252,7 +255,8 @@ if triton is not None:
             logits = tl.where(inside[None, :], _fold_lanes(sums, one), float("-inf"))
             top = tl.maximum(peak, tl.max(logits, axis=1))
             share, rescale = _weight_of(logits - top[:, None]), _weight_of(peak - top)
-            rows = tl.load(values + (slot[None, :] * groups + group) * VALUE_DIM + channel[:, None],
+            value = values + slot * value_step + group * value_gap
+            rows = tl.load(value[None, :] + channel[:, None],
                            mask=inside[None, :] & (channel[:, None] < VALUE_DIM), other=0.0)
             # In the other order, wide heads run out of registers.
             v, w = _unstack(rows.to(tl.float32)), _unstack(share)
@@ -317,8 +321,13 @@ def _load_torch() -> Any:
     return torch
 
 
-def _tensor(torch: Any, name: str, value: Any, shape: Sequence, dtypes: tuple) -> tuple[int, ...]:
-    """Check one tensor; ``None`` in ``shape`` accepts any positive extent."""
+def _tensor(
+    torch: Any, name: str, value: Any, shape: Sequence, dtypes: tuple, *, view: bool = False
+) -> tuple[int, ...]:
+    """Check one tensor; ``None`` in ``shape`` accepts any positive extent.
+
+    The rows of a ``view`` may lie apart, as long as each of them is contiguous.
+    """
     if not isinstance(value, torch.Tensor) or not value.is_cuda:
         raise SilkernError(f"{name} must be a CUDA tensor")
     if value.dtype not in dtypes:
@@ -328,8 +337,11 @@ def _tensor(torch: Any, name: str, value: Any, shape: Sequence, dtypes: tuple) -
         want is not None and have != want for have, want in zip(value.shape, shape, strict=True)
     ):
         raise SilkernError(f"{name} must have shape {tuple(shape)}, not {tuple(value.shape)}")
-    if not value.is_contiguous() or value.is_neg():
+    whole = value.is_contiguous() or (view and value.stride(-1) == 1)
+    if not whole or value.is_neg():
         raise SilkernError(f"{name} must be contiguous and resolved; kernels read raw memory")
+    if value.requires_grad and torch.is_grad_enabled():
+        raise SilkernError(f"{name} requires a gradient, which the kernels do not compute")
     return tuple(value.shape)
 
 
@@ -447,21 +459,22 @@ def attend_cuda(
 ) -> Partial:
     """Attention of each query over its localized slots, reading the cache in place.
 
-    Shapes and dtypes are those of :func:`silkern.attend_mlx`. The result has one part
-    per strand; :func:`fold_cuda` reduces them to one before they are sent.
+    Shapes and dtypes are those of :func:`silkern.attend_mlx`. ``keys`` and ``values`` may be
+    views whose rows lie apart, such as ``cache.transpose(0, 1)`` of a cache that stores heads
+    before tokens. The result has one part per strand; :func:`fold_cuda` reduces them to one
+    before they are sent.
     """
     torch = _load_torch()
     floats = (torch.float32, torch.bfloat16, torch.float16)
     batch, heads, key_dim = _tensor(torch, "queries", queries, (None, None, None), floats)
-    size, groups, _ = _tensor(torch, "keys", keys, (None, None, key_dim), floats)
-    *_, value_dim = _tensor(torch, "values", values, (size, groups, None), (keys.dtype,))
+    size, groups, _ = _tensor(torch, "keys", keys, (None, None, key_dim), floats, view=True)
+    *_, value_dim = _tensor(torch, "values", values, (size, groups, None), (keys.dtype,), view=True)
     _, width = _tensor(torch, "slots", slots, (batch, None), (torch.int32,))
     if isinstance(counts, torch.Tensor) and counts.ndim == 1:  # Localized without strands.
         counts = counts[:, None]
     _, segments = _tensor(torch, "counts", counts, (batch, None), (torch.int32,))
-    if heads % groups or key_dim % LANES or value_dim % LANES:
-        raise SilkernError(
-            f"heads must be a multiple of groups, and key_dim and value_dim of {LANES}")
+    check_attention(
+        heads=heads, groups=groups, key_dim=key_dim, value_dim=value_dim, segments=segments)
     inputs = (queries, keys, values, slots, counts)
     partial = _buffers(
         torch, out, queries, inputs, values=(segments, batch, heads, value_dim),
@@ -471,8 +484,8 @@ def attend_cuda(
     channels, run = triton.next_power_of_2(value_dim), key_dim // LANES
     with torch.cuda.device(_same_device((*inputs, *partial))):
         _attend[(batch, blocks, segments)](
-            *inputs, *partial, width, heads, groups, segments,
-            float(key_dim**-0.5 if scale is None else scale), 1.0,
+            *inputs, *partial, width, heads, groups, segments, *keys.stride()[:2],
+            *values.stride()[:2], float(key_dim**-0.5 if scale is None else scale), 1.0,
             KEY_DIM=key_dim, VALUE_DIM=value_dim, CHANNELS=channels, SHARED=shared,
             LOAD=min(run & -run, 8),  # The largest power of two that divides a lane's run.
             # A warp for every 128 channels: the values of eight tokens fill 32 registers.

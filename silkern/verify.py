@@ -64,12 +64,12 @@ class Cell:
 
 
 #: Widths straddle a chunk (8), a SIMD group (32), one column per thread (256), one
-#: program per row (4096), and the limit. Heads come alone, in powers of two and in other
-#: numbers per group, and channels up to a cache of latent vectors.
+#: program per row (4096), and the limit. Between one and nine heads share keys and values,
+#: which have between 32 channels and as many as a latent cache.
 MATRIX = (
     Cell(width=1, strands=1),
     Cell(width=7, strands=8, heads=4, groups=2, value_dim=64),
-    Cell(width=33, block_size=8, interleave=4, strands=4, heads=8, key_dim=64),
+    Cell(width=33, block_size=8, interleave=4, strands=4, heads=8, key_dim=256, value_dim=160),
     Cell(width=40, batch=1, heads=9, key_dim=576, value_dim=512, dtype="bfloat16"),
     Cell(width=255, block_size=32, strands=16, heads=3, dtype="bfloat16"),
     Cell(width=257, block_size=64, interleave=2, heads=8, groups=2, dtype="float16"),
@@ -140,6 +140,10 @@ class Backend:
 
     def array(self, data: list, dtype: str = "int32", layout: int = 0) -> Any:
         return data
+
+    def cache(self, keys: list, values: list, dtype: str, layout: int = 0) -> Sequence[Any]:
+        """Keys and values on the device."""
+        return [self.array(x, dtype, layout) for x in (keys, values)]
 
     def tolist(self, array: Any) -> list:
         return array
@@ -265,8 +269,8 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
                 same = (backend.tolist(slots), backend.tolist(counts)) == expected
                 checks["repeat" if layout else "localize"] &= same
                 if backend.attention:
-                    floats = [backend.array(x, dtype, layout) for x, dtype in (
-                        (fixture.queries, "float32"), (keys, cell.dtype), (values, cell.dtype))]
+                    floats = [backend.array(fixture.queries, "float32", layout),
+                              *backend.cache(keys, values, cell.dtype, layout)]
                     (again if layout else partials).append(backend.attend(*floats, slots, counts))
             if degree == 1 and backend.attention:
                 want = correct.combine([correct.attend(fixture.queries, keys, values, *expected)])
@@ -369,6 +373,12 @@ class CUDABackend(Backend):
         array = self.torch.tensor(data, dtype=getattr(self.torch, dtype), device="cuda")
         # The kernels need contiguous memory; the other layout starts inside a larger buffer.
         return self.torch.cat([array[:1], array])[1:] if layout else array
+
+    def cache(self, keys, values, dtype, layout=0):
+        cache = super().cache(keys, values, dtype)
+        if layout:  # Side by side in one tensor, so the rows of each lie apart.
+            cache = self.torch.cat(cache, -1).split([x.shape[-1] for x in cache], -1)
+        return cache
 
     def tolist(self, array):
         return array.tolist()

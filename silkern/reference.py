@@ -29,7 +29,7 @@ from typing import Any, NamedTuple
 
 from silkern.errors import SilkernError
 from silkern.float32 import exp, fma, settle, single
-from silkern.geometry import MAX_ROW_WIDTH, Geometry
+from silkern.geometry import MAX_ROW_WIDTH, MAX_STRANDS, Geometry
 
 #: Partial sums a dot product is split into; the width of a SIMD group or warp.
 LANES = 32
@@ -122,6 +122,17 @@ def localize_reference(
     return slots, counts
 
 
+def check_attention(
+    *, heads: int, groups: int, key_dim: int, value_dim: int, segments: int
+) -> None:
+    """Raise a SilkernError for shapes that no backend's ``attend`` accepts."""
+    if heads % groups or key_dim % LANES or value_dim % LANES:
+        raise SilkernError(
+            f"heads must be a multiple of groups, and key_dim and value_dim of {LANES}")
+    if segments & (segments - 1) or segments > MAX_STRANDS:
+        raise SilkernError(f"counts must have a power of two of segments, at most {MAX_STRANDS}")
+
+
 def _dot(query: Sequence[float], key: Sequence[float]) -> float:
     """Each lane sums its own run of channels; the lanes then fold in half."""
     run = len(query) // LANES
@@ -170,15 +181,13 @@ def attend_reference(
     """
     heads, groups = len(queries[0]), len(keys[0])
     key_dim, value_dim = len(keys[0][0]), len(values[0][0])
-    if heads % groups or key_dim % LANES or value_dim % LANES:
-        raise SilkernError(
-            f"heads must be a multiple of groups, and key_dim and value_dim of {LANES}"
-        )
+    segments = len(counts[0]) if isinstance(counts[0], Sequence) else 1
+    check_attention(
+        heads=heads, groups=groups, key_dim=key_dim, value_dim=value_dim, segments=segments)
     factor = single(key_dim**-0.5 if scale is None else scale)
     by_group = [
         ([slot[g] for slot in keys], [slot[g] for slot in values]) for g in range(groups)
     ]
-    segments = len(counts[0]) if isinstance(counts[0], Sequence) else 1
     parts = [([], [], []) for _ in range(segments)]
     for row, query in enumerate(queries):
         lengths = counts[row] if segments > 1 or isinstance(counts[row], Sequence) else [counts[row]]
