@@ -1,0 +1,433 @@
+"""NVIDIA backend: the same functions as Triton kernels on PyTorch tensors.
+
+Every function accepts the buffers to write into. A call that receives them allocates
+nothing, so it can be captured in a CUDA graph and replayed at the same addresses.
+PyTorch is imported when a function is called. Triton is imported with this module,
+because kernels are defined by decorators; without it the functions explain why they
+cannot run.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
+from silkern.errors import SilkernError
+from silkern.geometry import MAX_ROW_WIDTH, Geometry
+from silkern.reference import LANES, Partial
+
+if TYPE_CHECKING:
+    from torch import Tensor
+
+#: Widest row one program localizes; wider rows, or an explicit ``tile_size``, use three launches.
+ROW_PROGRAM = 4096
+TILE_SIZES = (64, 128, 256, 512, 1024, 2048, 4096)
+
+try:
+    import triton
+    import triton.language as tl
+except Exception as exc:  # A broken installation can fail with any error type.
+    triton = None
+    _TRITON_ERROR = f"{type(exc).__name__}: {exc}"
+
+if triton is not None:
+
+    @triton.jit
+    def _map(tokens, table, request, column, inside, requests, blocks,
+             BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr, RANK: tl.constexpr,
+             INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
+        """Each column's slot, its segment, and whether this rank stores it."""
+        token = tl.load(tokens + column, mask=inside, other=-1)
+        period = token // INTERLEAVE // RANKS
+        local = period * INTERLEAVE + token % INTERLEAVE
+        block = local // BLOCK_SIZE
+        owned = (token >= 0) & (token // INTERLEAVE % RANKS == RANK) & (block < blocks)
+        owned = owned & (request >= 0) & (request < requests)
+        physical = tl.load(table + request.to(tl.int64) * blocks + block, mask=owned, other=-1)
+        slot = physical * BLOCK_SIZE + local % BLOCK_SIZE
+        return slot, period % SEGMENTS, owned & (physical >= 0)
+
+    @triton.jit
+    def _localize_rows(req_ids, table, tokens, slots, counts, width, requests, blocks,
+                       COLUMNS: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
+                       RANK: tl.constexpr, INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
+        """One program per row: segment by segment, a prefix sum gives every destination."""
+        row = tl.program_id(0).to(tl.int64)
+        column = tl.arange(0, COLUMNS)
+        inside = column < width
+        slot, segment, valid = _map(
+            tokens + row * width, table, tl.load(req_ids + row), column, inside, requests, blocks,
+            BLOCK_SIZE, RANKS, RANK, INTERLEAVE, SEGMENTS)
+        start = 0
+        for s in tl.static_range(SEGMENTS):
+            here = (valid & (segment == s)).to(tl.int32)
+            position = start + tl.cumsum(here, axis=0) - here
+            tl.store(slots + row * width + position, slot, mask=here != 0)
+            count = tl.sum(here, axis=0)
+            tl.store(counts + row * SEGMENTS + s, count)
+            start += count
+        tl.store(slots + row * width + column, -1, mask=inside & (column >= start))
+
+    @triton.jit
+    def _count_tiles(req_ids, table, tokens, offsets, width, requests, blocks, tiles,
+                     TILE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
+                     RANK: tl.constexpr, INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
+        """Survivors of each segment in each tile."""
+        row, tile = tl.program_id(0).to(tl.int64), tl.program_id(1)
+        column = tile * TILE + tl.arange(0, TILE)
+        _, segment, valid = _map(
+            tokens + row * width, table, tl.load(req_ids + row), column, column < width, requests,
+            blocks, BLOCK_SIZE, RANKS, RANK, INTERLEAVE, SEGMENTS)
+        entry = offsets + row * (SEGMENTS * tiles + 1) + tile
+        for s in tl.static_range(SEGMENTS):
+            count = tl.sum((valid & (segment == s)).to(tl.int32), axis=0)
+            tl.store(entry + s * tiles, count)
+
+    @triton.jit
+    def _scan_tiles(offsets, counts, tiles, ENTRIES: tl.constexpr, SEGMENTS: tl.constexpr):
+        """Counts become first destinations: a prefix sum over segments, then tiles."""
+        row = tl.program_id(0).to(tl.int64)
+        entry = tl.arange(0, ENTRIES)
+        used = entry < SEGMENTS * tiles
+        base = offsets + row * (SEGMENTS * tiles + 1)
+        count = tl.load(base + entry, mask=used, other=0)
+        tl.store(base + entry, tl.cumsum(count, axis=0) - count, mask=used)
+        tl.store(base + SEGMENTS * tiles, tl.sum(count, axis=0))
+        for s in tl.static_range(SEGMENTS):
+            tl.store(counts + row * SEGMENTS + s,
+                     tl.sum(tl.where(entry // tiles == s, count, 0), axis=0))
+
+    @triton.jit
+    def _scatter_tiles(req_ids, table, tokens, slots, offsets, width, requests, blocks, tiles,
+                       TILE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
+                       RANK: tl.constexpr, INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
+        """Every tile maps its columns again and writes its survivors where they belong."""
+        row, tile = tl.program_id(0).to(tl.int64), tl.program_id(1)
+        column = tile * TILE + tl.arange(0, TILE)
+        slot, segment, valid = _map(
+            tokens + row * width, table, tl.load(req_ids + row), column, column < width, requests,
+            blocks, BLOCK_SIZE, RANKS, RANK, INTERLEAVE, SEGMENTS)
+        entry = offsets + row * (SEGMENTS * tiles + 1)
+        for s in tl.static_range(SEGMENTS):
+            here = (valid & (segment == s)).to(tl.int32)
+            position = tl.load(entry + s * tiles + tile) + tl.cumsum(here, axis=0) - here
+            tl.store(slots + row * width + position, slot, mask=here != 0)
+        kept = tl.load(entry + SEGMENTS * tiles)
+        tl.store(slots + row * width + column, -1, mask=(column < width) & (column >= kept))
+
+    @triton.jit
+    def _weight_of(x):
+        """silkern.float32.exp, operation for operation."""
+        n = tl.fma(x, 1.44269504, 12582912.0) - 12582912.0
+        r = tl.fma(n, -1.42860677e-6, tl.fma(n, -0.693145751953125, x))
+        p = tl.fma(0.0013814538, r, 0.008368745)
+        p = tl.fma(p, r, 0.04166839)
+        p = tl.fma(p, r, 0.16666521)
+        p = tl.fma(p, r, 0.49999994)
+        p = tl.fma(p, r, 1.0)
+        p = tl.fma(p, r, 1.0)
+        bits = p.to(tl.int32, bitcast=True) + (n.to(tl.int32) << 23)
+        return tl.where(x > -64.0, bits.to(tl.float32, bitcast=True), 0.0)
+
+    @triton.jit
+    def _fold_lanes(x, CHUNK: tl.constexpr):
+        """Sum the last axis of a ``(CHUNK, 32)`` tensor by folding it in half."""
+        for level in tl.static_range(5):
+            half = 16 >> level
+            first, second = tl.split(tl.permute(tl.reshape(x, (CHUNK, 2, half)), (0, 2, 1)))
+            x = first + second
+        return tl.reshape(x, (CHUNK,))
+
+    @triton.jit
+    def _attend(queries, keys, values, slots, counts, out_values, out_weight, out_peak,
+                width, heads, groups, scale, KEY_DIM: tl.constexpr, VALUE_DIM: tl.constexpr,
+                CHANNELS: tl.constexpr, SEGMENTS: tl.constexpr, CHUNK: tl.constexpr):
+        """One program reduces one strand for one head."""
+        row, head = tl.program_id(0).to(tl.int64), tl.program_id(1)
+        segment = tl.program_id(2)
+        group = head // (heads // groups)
+        index = tl.arange(0, SEGMENTS)
+        lengths = tl.load(counts + row * SEGMENTS + index)
+        start = tl.sum(tl.where(index < segment, lengths, 0), axis=0)
+        length = tl.sum(tl.where(index == segment, lengths, 0), axis=0)
+        chosen = slots + row * width + start
+        query = queries + (row * heads + head) * KEY_DIM
+        lane, member, channel = tl.arange(0, 32), tl.arange(0, CHUNK), tl.arange(0, CHANNELS)
+        run = KEY_DIM // 32
+
+        total = tl.zeros([CHANNELS], dtype=tl.float32)
+        weight = tl.zeros([], dtype=tl.float32)
+        peak = tl.full([], float("-inf"), tl.float32)
+        for base in range(0, length, CHUNK):
+            inside = base + member < length
+            slot = tl.load(chosen + base + member, mask=inside, other=0).to(tl.int64)
+            key = keys + (slot * groups + group) * KEY_DIM
+            sums = tl.zeros([CHUNK, 32], dtype=tl.float32)
+            for c in tl.static_range(run):
+                at = lane * run + c
+                q = tl.load(query + at).to(tl.float32) * scale
+                k = tl.load(key[:, None] + at[None, :], mask=inside[:, None], other=0.0)
+                sums = tl.fma(q[None, :], k.to(tl.float32), sums)
+            logits = tl.where(inside, _fold_lanes(sums, CHUNK), float("-inf"))
+            top = tl.maximum(peak, tl.max(logits, axis=0))
+            share, rescale = _weight_of(logits - top), _weight_of(peak - top)
+            total = total * rescale
+            added = tl.zeros([], dtype=tl.float32)
+            for t in tl.static_range(CHUNK):
+                w = tl.max(tl.where(member == t, share, 0.0), axis=0)
+                at = tl.max(tl.where(member == t, slot, 0), axis=0)
+                used = base + t < length
+                v = tl.load(values + (at * groups + group) * VALUE_DIM + channel,
+                            mask=used & (channel < VALUE_DIM), other=0.0)
+                total = tl.where(used, tl.fma(w, v.to(tl.float32), total), total)
+                added = added + w
+            weight = tl.fma(weight, rescale, added)
+            peak = top
+
+        item = (segment * tl.num_programs(0) + row) * heads + head
+        tl.store(out_values + item * VALUE_DIM + channel, total, mask=channel < VALUE_DIM)
+        tl.store(out_weight + item, weight)
+        tl.store(out_peak + item, peak)
+
+    @triton.jit
+    def _combine(values, weights, peaks, out_values, out_weight, out_peak, items,
+                 DIM: tl.constexpr, CHANNELS: tl.constexpr, LEAVES: tl.constexpr,
+                 LEVELS: tl.constexpr, NORMALIZE: tl.constexpr):
+        """Fold all partial results of one head in half until one is left."""
+        item = tl.program_id(0).to(tl.int64)
+        leaf, channel = tl.arange(0, LEAVES), tl.arange(0, CHANNELS)
+        at = leaf.to(tl.int64) * items + item
+        total = tl.load(values + at[:, None] * DIM + channel[None, :],
+                        mask=channel[None, :] < DIM, other=0.0)
+        weight, peak = tl.load(weights + at), tl.load(peaks + at)
+        for level in tl.static_range(LEVELS):
+            half = LEAVES >> (level + 1)
+            a, b = tl.split(tl.permute(tl.reshape(total, (2, half, CHANNELS)), (1, 2, 0)))
+            wa, wb = tl.split(tl.permute(tl.reshape(weight, (2, half)), (1, 0)))
+            pa, pb = tl.split(tl.permute(tl.reshape(peak, (2, half)), (1, 0)))
+            first = pa >= pb
+            low, high = tl.where(first, pb, pa), tl.where(first, pa, pb)
+            e = tl.where(low == float("-inf"), 0.0, _weight_of(low - high))
+            total = tl.where(first[:, None], tl.fma(b, e[:, None], a), tl.fma(a, e[:, None], b))
+            weight = tl.where(first, tl.fma(wb, e, wa), tl.fma(wa, e, wb))
+            peak = high
+        total = tl.reshape(total, (CHANNELS,))
+        weight, peak = tl.sum(weight, axis=0), tl.max(peak, axis=0)  # One element each.
+        if NORMALIZE:
+            safe = tl.where(weight > 0.0, weight, 1.0)
+            total = tl.where(weight > 0.0, tl.fdiv(total, safe, ieee_rounding=True), 0.0)
+        else:
+            tl.store(out_weight + item, weight)
+            tl.store(out_peak + item, peak)
+        tl.store(out_values + item * DIM + channel, total, mask=channel < DIM)
+
+
+def _load_torch() -> Any:
+    if triton is None:
+        raise SilkernError(f"Triton is unavailable; install silkern[gpu] ({_TRITON_ERROR})")
+    try:
+        import torch
+    except Exception as exc:  # A broken installation can fail with any error type.
+        raise SilkernError(
+            f"PyTorch is unavailable; install silkern[gpu] ({type(exc).__name__}: {exc})"
+        ) from exc
+    return torch
+
+
+def _tensor(torch: Any, name: str, value: Any, shape: Sequence, dtypes: tuple) -> tuple[int, ...]:
+    """Check one tensor; ``None`` in ``shape`` accepts any positive extent."""
+    if not isinstance(value, torch.Tensor) or not value.is_cuda:
+        raise SilkernError(f"{name} must be a CUDA tensor")
+    if value.dtype not in dtypes:
+        expected = " or ".join(str(dtype).removeprefix("torch.") for dtype in dtypes)
+        raise SilkernError(f"{name} must have dtype {expected}, not {value.dtype}")
+    if value.ndim != len(shape) or not value.numel() or any(
+        want is not None and have != want for have, want in zip(value.shape, shape, strict=True)
+    ):
+        raise SilkernError(f"{name} must have shape {tuple(shape)}, not {tuple(value.shape)}")
+    if not value.is_contiguous() or value.is_neg():
+        raise SilkernError(f"{name} must be contiguous and resolved; kernels read raw memory")
+    return tuple(value.shape)
+
+
+def _buffers(torch: Any, out: Sequence | None, like: Any, inputs: Sequence, **shapes) -> list:
+    """The caller's output buffers after checking them, or new ones."""
+    kinds = {"slots": torch.int32, "counts": torch.int32, "workspace": torch.int32}
+    if out is None:
+        return [torch.empty(shape, dtype=kinds.get(name, torch.float32), device=like.device)
+                for name, shape in shapes.items()]
+    if len(out) != len(shapes):
+        raise SilkernError(f"out must hold {', '.join(shapes)}")
+    taken = {tensor.untyped_storage().data_ptr() for tensor in inputs}
+    for (name, shape), tensor in zip(shapes.items(), out, strict=True):
+        _tensor(torch, name, tensor, shape, (kinds.get(name, torch.float32),))
+        if tensor.untyped_storage().data_ptr() in taken:
+            raise SilkernError(f"{name} must have storage of its own")
+        taken.add(tensor.untyped_storage().data_ptr())
+    return list(out)
+
+
+def _same_device(tensors: Sequence) -> Any:
+    devices = {tensor.device for tensor in tensors}
+    if len(devices) != 1:
+        raise SilkernError("all tensors must be on one device")
+    return devices.pop()
+
+
+def workspace_shape(batch: int, width: int, segments: int, tile_size: int) -> tuple[int, int]:
+    """Shape of the int32 scratch buffer that tiled localization needs."""
+    return batch, segments * math.ceil(width / tile_size) + 1
+
+
+def localize_cuda(
+    req_ids: Tensor,
+    block_table: Tensor,
+    tokens: Tensor,
+    *,
+    block_size: int,
+    dcp_size: int,
+    dcp_rank: int,
+    dcp_interleave: int = 1,
+    strands: int | None = None,
+    tile_size: int | None = None,
+    out: tuple[Tensor, Tensor] | None = None,
+    workspace: Tensor | None = None,
+) -> tuple[Tensor, Tensor]:
+    """Slots of the selected tokens this rank stores, and how many there are.
+
+    Takes contiguous int32 CUDA tensors and returns int32 ``(slots, counts)`` exactly as
+    :func:`silkern.localize_reference` does. Rows up to 4096 wide take one launch with
+    one program per row. Wider rows, or any row when ``tile_size`` is given, are counted,
+    scanned and scattered tile by tile, which needs a ``workspace``; see
+    :func:`workspace_shape`. ``out`` and ``workspace`` are allocated when omitted.
+    """
+    torch = _load_torch()
+    geometry = Geometry.of(
+        block_size=block_size, dcp_size=dcp_size, dcp_rank=dcp_rank,
+        dcp_interleave=dcp_interleave, strands=strands,
+    )
+    int32 = (torch.int32,)
+    batch, width = _tensor(torch, "tokens", tokens, (None, None), int32)
+    _tensor(torch, "req_ids", req_ids, (batch,), int32)
+    requests, blocks = _tensor(torch, "block_table", block_table, (None, None), int32)
+    if width > MAX_ROW_WIDTH:
+        raise SilkernError(f"row width exceeds {MAX_ROW_WIDTH}")
+    if tile_size is not None and tile_size not in TILE_SIZES:
+        raise SilkernError(f"tile_size must be one of {TILE_SIZES}")
+    inputs = (req_ids, block_table, tokens)
+    segments = geometry.segments
+    slots, counts = _buffers(
+        torch, out, tokens, inputs, slots=(batch, width),
+        counts=(batch, segments) if strands is not None else (batch,))
+    constants = dict(
+        BLOCK_SIZE=geometry.block_size, RANKS=geometry.dcp_size, RANK=geometry.dcp_rank,
+        INTERLEAVE=geometry.dcp_interleave, SEGMENTS=segments,
+    )
+    with torch.cuda.device(_same_device((*inputs, slots, counts))):
+        if tile_size is None and width <= ROW_PROGRAM:
+            _localize_rows[(batch,)](
+                req_ids, block_table, tokens, slots, counts, width, requests, blocks,
+                COLUMNS=triton.next_power_of_2(width), num_warps=8, **constants)
+            return slots, counts
+        tile = tile_size or 1024
+        shape = workspace_shape(batch, width, segments, tile)
+        tiles = (shape[1] - 1) // segments
+        (offsets,) = _buffers(
+            torch, None if workspace is None else [workspace], tokens, (*inputs, slots, counts),
+            workspace=shape)
+        shared = dict(TILE=tile, num_warps=4, **constants)
+        _count_tiles[(batch, tiles)](
+            req_ids, block_table, tokens, offsets, width, requests, blocks, tiles, **shared)
+        _scan_tiles[(batch,)](
+            offsets, counts, tiles, ENTRIES=triton.next_power_of_2(segments * tiles),
+            SEGMENTS=segments, num_warps=4)
+        _scatter_tiles[(batch, tiles)](
+            req_ids, block_table, tokens, slots, offsets, width, requests, blocks, tiles, **shared)
+    return slots, counts
+
+
+def attend_cuda(
+    queries: Tensor,
+    keys: Tensor,
+    values: Tensor,
+    slots: Tensor,
+    counts: Tensor,
+    *,
+    scale: float | None = None,
+    out: Partial | None = None,
+) -> Partial:
+    """Attention of each query over its localized slots, reading the cache in place.
+
+    Shapes and dtypes are those of :func:`silkern.attend_mlx`. The result has one part
+    per strand; :func:`fold_cuda` reduces them to one before they are sent.
+    """
+    torch = _load_torch()
+    floats = (torch.float32, torch.bfloat16, torch.float16)
+    batch, heads, key_dim = _tensor(torch, "queries", queries, (None, None, None), floats)
+    size, groups, _ = _tensor(torch, "keys", keys, (None, None, key_dim), floats)
+    *_, value_dim = _tensor(torch, "values", values, (size, groups, None), (keys.dtype,))
+    _, width = _tensor(torch, "slots", slots, (batch, None), (torch.int32,))
+    if counts.ndim == 1:
+        counts = counts[:, None]
+    _, segments = _tensor(torch, "counts", counts, (batch, None), (torch.int32,))
+    if heads % groups or key_dim % LANES or value_dim % LANES:
+        raise SilkernError(
+            f"heads must be a multiple of groups, and key_dim and value_dim of {LANES}")
+    inputs = (queries, keys, values, slots, counts)
+    partial = _buffers(
+        torch, out, queries, inputs, values=(segments, batch, heads, value_dim),
+        weight=(segments, batch, heads), peak=(segments, batch, heads))
+    with torch.cuda.device(_same_device((*inputs, *partial))):
+        _attend[(batch, heads, segments)](
+            *inputs, *partial, width, heads, groups,
+            float(key_dim**-0.5 if scale is None else scale),
+            KEY_DIM=key_dim, VALUE_DIM=value_dim, CHANNELS=triton.next_power_of_2(value_dim),
+            SEGMENTS=segments, CHUNK=8, num_warps=4)
+    return Partial(*partial)
+
+
+def _fold(partials: Sequence[Partial], out: Sequence | None, *, normalize: bool) -> list:
+    torch = _load_torch()
+    shapes = {tuple(partial.values.shape) for partial in partials}
+    if len(shapes) != 1:
+        raise SilkernError("partials must have one shape")
+    parts, batch, heads, dim = shapes.pop()
+    leaves, items = parts * len(partials), batch * heads
+    if leaves & (leaves - 1):
+        raise SilkernError("partials must be a power of two of ranks with equal parts each")
+    # Part p of rank r is leaf p * ranks + r, which keeps every rank's strands in one subtree.
+    fields = [
+        field[0] if len(field) == 1 else torch.stack(field, dim=1).flatten(0, 1)
+        for field in zip(*partials, strict=True)
+    ]
+    for name, field, shape in zip(
+        Partial._fields, fields, ((leaves, batch, heads, dim), *[(leaves, batch, heads)] * 2),
+        strict=True,
+    ):
+        _tensor(torch, name, field, shape, (torch.float32,))
+    lead = () if normalize else (1,)
+    names = {"output": (batch, heads, dim)} if normalize else {
+        "values": (*lead, batch, heads, dim), "weight": (*lead, batch, heads),
+        "peak": (*lead, batch, heads)}
+    result = _buffers(torch, out, fields[0], fields, **names)
+    targets = result if len(result) == 3 else [result[0], *fields[1:]]
+    with torch.cuda.device(_same_device((*fields, *result))):
+        _combine[(items,)](
+            *fields, *targets, items, DIM=dim, CHANNELS=triton.next_power_of_2(dim),
+            LEAVES=leaves, LEVELS=leaves.bit_length() - 1, NORMALIZE=normalize, num_warps=4)
+    return result
+
+
+def fold_cuda(partial: Partial, *, out: Partial | None = None) -> Partial:
+    """Fold a rank's own parts into one, so that it sends a single partial result."""
+    return Partial(*_fold([partial], out, normalize=False))
+
+
+def combine_cuda(partials: Sequence[Partial], *, out: Tensor | None = None) -> Tensor:
+    """The attention output ``(batch, heads, value_dim)`` from one partial per rank, in rank order.
+
+    Folded partials gathered into one buffer, ranks first, can be passed as a single
+    partial; that is also the form that allocates nothing.
+    """
+    return _fold(partials, None if out is None else [out], normalize=True)[0]

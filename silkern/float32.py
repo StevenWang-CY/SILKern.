@@ -1,7 +1,10 @@
 """IEEE single precision in pure Python, so the oracle can define attention to the last bit.
 
 A Python float holds a binary64 value. Each function takes binary32 values and
-returns the correctly rounded binary32 result of one operation.
+returns the correctly rounded binary32 result of one operation. SILKern's kernels are
+built from the same operations and write every multiply-add as an fma. A product is
+never the operand of a separate addition, so a compiler that likes to fuse the two
+finds nothing to change.
 """
 
 from __future__ import annotations
@@ -21,6 +24,8 @@ EXP_COEFFICIENTS = tuple(
 #: Weights below exp(EXP_CUTOFF) are zero: far under one ulp of any sum they
 #: could join, and high enough that no product with them is subnormal.
 EXP_CUTOFF = -64.0
+#: Adding this rounds a small number to an integer: binary32 values near it are 1 apart.
+ROUND_TO_INTEGER = 1.5 * 2**23
 
 
 def single(x: float) -> float:
@@ -48,7 +53,7 @@ def exp(x: float) -> float:
     """exp(x) for ``x <= 0`` from fma and exact scaling only; exp(0) is exactly 1."""
     if not x > EXP_CUTOFF:
         return 0.0
-    n = float(round(single(x * LOG2_E)))
+    n = fma(x, LOG2_E, ROUND_TO_INTEGER) - ROUND_TO_INTEGER
     r = fma(n, -LN2_LOW, fma(n, -LN2_HIGH, x))
     p = EXP_COEFFICIENTS[0]
     for coefficient in EXP_COEFFICIENTS[1:]:

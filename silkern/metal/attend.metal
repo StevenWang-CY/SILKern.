@@ -51,25 +51,26 @@ for (uint base = 0; base < length; base += 8) {
         }
     }
 
-    float share[SHARED];
+    float share[SHARED], rescale[SHARED], added[SHARED];
     for (uint h = 0; h < SHARED; ++h) {
         const float logit = base + member < length ? sum[0][h] : -INFINITY;
         const float top = max(peak[h], simd_max(logit));
-        const float rescale = weight_of(peak[h] - top);
-        for (uint c = 0; c < VALUES; ++c) total[h][c] *= rescale;
-        weight[h] *= rescale;
-        peak[h] = top;
         share[h] = weight_of(logit - top);
+        rescale[h] = weight_of(peak[h] - top);
+        for (uint c = 0; c < VALUES; ++c) total[h][c] *= rescale[h];
+        peak[h] = top;
+        added[h] = 0.0f;
     }
     for (uint t = 0; t < 8 && base + t < length; ++t) {
         float value[VALUES];
         load<VALUES>(values + (at[t] * 32 + lane) * VALUES, value);
         for (uint h = 0; h < SHARED; ++h) {
             const float w = simd_shuffle(share[h], ushort(4 * t));
-            weight[h] += w;
+            added[h] += w;
             for (uint c = 0; c < VALUES; ++c) total[h][c] = fma(w, value[c], total[h][c]);
         }
     }
+    for (uint h = 0; h < SHARED; ++h) weight[h] = fma(weight[h], rescale[h], added[h]);
 }
 
 // Fold the strands in half. A lane keeps its channels, so strands meet lane by lane.

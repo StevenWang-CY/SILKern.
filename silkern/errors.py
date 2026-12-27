@@ -1,11 +1,11 @@
-"""The single exception type raised by every public entry point."""
+"""The one exception SILKern raises on purpose."""
 
 from __future__ import annotations
 
 
-class LocalizationError(ValueError):
-    """An invalid localization configuration, geometry, or buffer binding.
+class SilkernError(ValueError):
+    """An input, geometry, or runtime a function cannot work with.
 
-    Every public entry point fails closed by raising this rather than silently
-    degrading: a rejected call is recoverable, a wrong index is not.
+    It is raised before any device work starts: a refused call can be fixed, a wrong
+    address cannot.
     """

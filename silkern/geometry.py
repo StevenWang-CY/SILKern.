@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from numbers import Integral
 
-from silkern.errors import LocalizationError
+from silkern.errors import SilkernError
 
 INT32_MAX = 2**31 - 1
 
@@ -18,10 +18,10 @@ MAX_STRANDS = 32
 def integer(name: str, value: object, low: int = 1, high: int = INT32_MAX) -> int:
     """``value`` as a Python int in ``[low, high]``; booleans and floats are rejected."""
     if not isinstance(value, Integral) or isinstance(value, bool):
-        raise LocalizationError(f"{name} must be an integer, not {type(value).__name__}")
+        raise SilkernError(f"{name} must be an integer, not {type(value).__name__}")
     value = int(value)  # NumPy integers wrap around; Python integers do not.
     if not low <= value <= high:
-        raise LocalizationError(f"{name} must be in [{low}, {high}], got {value}")
+        raise SilkernError(f"{name} must be in [{low}, {high}], got {value}")
     return value
 
 
@@ -52,13 +52,13 @@ class Geometry:
         dcp_interleave = integer("dcp_interleave", dcp_interleave)
         integer("dcp_size * dcp_interleave", dcp_size * dcp_interleave)
         if block_size % dcp_interleave:
-            raise LocalizationError("block_size must be divisible by dcp_interleave")
+            raise SilkernError("block_size must be divisible by dcp_interleave")
         if strands is None:
             strands = dcp_size
         else:
             strands = integer("strands", strands, 1, MAX_STRANDS)
             if strands & (strands - 1) or strands % dcp_size:
-                raise LocalizationError(
+                raise SilkernError(
                     f"strands must be a power of two divisible by dcp_size={dcp_size}, got {strands}"
                 )
         return cls(block_size, dcp_size, dcp_rank, dcp_interleave, strands)

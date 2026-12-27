@@ -1,0 +1,115 @@
+"""Attention: right in value, identical in bits, whatever the split."""
+
+from __future__ import annotations
+
+import math
+import random
+
+import pytest
+
+from silkern import Partial, SilkernError, combine_reference
+from silkern.float32 import single
+from silkern.verify import Backend, Cell, Fixture, _same
+
+
+def _attend(backend, fixture, degree, *, strands="cell", **options):
+    """One partial per rank for a fixture split over ``degree`` ranks."""
+    cell = fixture.cell
+    partials = []
+    for rank in range(degree):
+        table, keys, values = fixture.split(degree, rank)
+        slots, counts = backend.localize(
+            *(backend.array(x) for x in (fixture.req_ids, table, fixture.tokens)),
+            block_size=cell.block_size, dcp_size=degree, dcp_rank=rank,
+            dcp_interleave=cell.interleave,
+            strands=cell.strands if strands == "cell" else strands,
+        )
+        partials.append(backend.attend(
+            backend.array(fixture.queries, "float32"), backend.array(keys, cell.dtype),
+            backend.array(values, cell.dtype), slots, counts, **options))
+    return partials
+
+
+def test_matches_attention_computed_in_double_precision(attending) -> None:
+    cell = Cell(width=200, block_size=8, batch=2, heads=4, groups=2, key_dim=64, value_dim=32)
+    fixture = Fixture(cell, 11)
+    got = attending.tolist(attending.combine(_attend(attending, fixture, 2)))
+    for head in range(cell.heads):
+        chosen = [t for t in fixture.tokens[0] if 0 <= t < fixture.length]
+        keys, values = (x[fixture.req_ids[0]] for x in (fixture.keys, fixture.values))
+        q, g = fixture.queries[0][head], head // 2
+        logits = [math.fsum(a * b for a, b in zip(q, keys[t][g], strict=True)) / 8 for t in chosen]
+        weights = [math.exp(z - max(logits)) for z in logits]
+        for channel in range(cell.value_dim):
+            want = math.fsum(w * values[t][g][channel] for w, t in zip(weights, chosen, strict=True))
+            want /= math.fsum(weights)
+            assert got[0][head][channel] == pytest.approx(want, rel=2e-5, abs=2e-6)
+    assert got[1] == [[0.0] * cell.value_dim] * cell.heads  # The row that routes nowhere.
+
+
+def test_the_degree_shows_without_shared_strands(attending) -> None:
+    """The control: one partial per rank, as usual, gives other bits at another degree."""
+    fixture = Fixture(Cell(width=300, batch=1), 5)
+    outputs = [
+        attending.tolist(attending.combine(_attend(attending, fixture, degree, strands=None)))
+        for degree in (1, 2, 4)
+    ]
+    assert not _same(outputs[0], outputs[1]) and not _same(outputs[1], outputs[2])
+    for other in outputs[1:]:
+        for a, b in zip(outputs[0][0][0], other[0][0], strict=True):
+            assert a == pytest.approx(b, rel=1e-4, abs=1e-5)
+
+
+def test_a_partial_is_the_same_wherever_its_strands_are_folded(attending) -> None:
+    fixture = Fixture(Cell(width=150, batch=2), 6)
+    partials = _attend(attending, fixture, 4)
+    once = attending.tolist(attending.combine(partials))
+    assert _same(attending.tolist(attending.combine([attending.fold(p) for p in partials])), once)
+    folded = attending.fold(partials[0])
+    assert all(len(attending.tolist(field)) == 1 for field in folded)
+
+
+def test_scale_defaults_to_the_inverse_root_of_the_key_dimension(attending) -> None:
+    fixture = Fixture(Cell(width=40, batch=1, key_dim=64), 8)
+    outputs = [
+        attending.tolist(attending.combine(_attend(attending, fixture, 1, **options)))
+        for options in ({}, {"scale": 0.125}, {"scale": 0.25})
+    ]
+    assert _same(outputs[0], outputs[1]) and not _same(outputs[0], outputs[2])
+
+
+def test_a_dominant_logit_silences_the_rest_without_nan(attending) -> None:
+    """Logits hundreds apart: weights underflow to exact zeros, on every backend."""
+    rng = random.Random(0)
+    size, dim = 64, 32
+    keys = [[[rng.choice((-40.0, 40.0)) for _ in range(dim)]] for _ in range(size)]
+    values = [[[single(rng.uniform(-2, 2)) for _ in range(dim)]] for _ in range(size)]
+    query = [[keys[17][0]]]
+    tokens = list(range(size))
+    slots, counts = attending.localize(
+        *(attending.array(x) for x in ([0], [list(range(8))], [tokens])),
+        block_size=8, dcp_size=1, dcp_rank=0, strands=8)
+    output = attending.combine([attending.attend(
+        *(attending.array(x, "float32") for x in (query, keys, values)), slots, counts)])
+    assert _same(attending.tolist(output), [[values[17][0]]])
+
+
+def test_partials_must_form_a_tree() -> None:
+    partial = Partial([[[[1.0] * 32]]], [[[1.0]]], [[[0.0]]])
+    assert combine_reference([partial] * 2) == [[[1.0] * 32]]
+    with pytest.raises(SilkernError, match="power of two"):
+        combine_reference([partial] * 3)
+
+
+@pytest.mark.parametrize("change", [dict(key_dim=48), dict(value_dim=40), dict(heads=3, groups=2)])
+def test_unsupported_shapes_are_refused(attending, change) -> None:
+    with pytest.raises(SilkernError, match="multiple"):
+        _attend(attending, Fixture(Cell(width=4, batch=1, **change), 0), 1)
+
+
+def test_backends_agree_with_the_oracle_partial_by_partial(attending) -> None:
+    fixture = Fixture(Cell(width=130, batch=2, heads=4, groups=2, dtype="bfloat16"), 9)
+    for ours, oracle in zip(_attend(attending, fixture, 2), _attend(Backend(), fixture, 2), strict=True):
+        ours, oracle = attending.fold(ours), Backend().fold(oracle)
+        for a, b in zip(ours, oracle, strict=True):
+            assert _same(attending.tolist(a), b)

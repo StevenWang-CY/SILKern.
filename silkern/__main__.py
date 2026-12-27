@@ -1,5 +1,7 @@
-"""``python -m silkern`` runs the conformance matrix on the local device."""
+"""``python -m silkern`` checks the backend this platform would use."""
 
-from silkern.verify import main
+import sys
 
-raise SystemExit(main())
+from silkern.verify import main, main_mlx
+
+sys.exit(main_mlx() if sys.platform == "darwin" else main())

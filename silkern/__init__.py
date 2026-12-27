@@ -1,60 +1,49 @@
-"""Deterministic sparse-index localization for Python, CUDA, and Apple MLX.
+"""Sparse attention over a paged KV cache, with the same bits however many ranks share it.
 
-``localize_reference`` defines the contract in dependency-free Python.
-``localize_rowwise`` and ``localize_hierarchical`` use caller-owned CUDA
-buffers; ``localize_mlx`` returns new lazy MLX arrays on Apple silicon.
-All preserve input-relative survivor order and exact valid counts.
+Three steps, each on three backends (``reference``, ``mlx``, ``cuda``)::
 
-Use ``conformance()`` for CUDA or ``conformance_mlx()`` for Apple validation.
-See ``docs/architecture.md`` for backend-specific memory and execution models.
+    slots, counts = localize_mlx(req_ids, block_table, tokens, ..., strands=32)
+    partial = attend_mlx(queries, keys, values, slots, counts)
+    output = combine_mlx(partials)  # one partial per rank, in rank order
+
+``silkern.reference`` defines the result in plain Python. The other backends must match
+it exactly; ``conformance_mlx()`` and ``conformance()`` (CUDA) check that they do.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING
-
-from silkern.contract import (
-    DEFAULT_TILE_SIZE,
-    MAX_ROW_WIDTH,
-    SUPPORTED_TILE_SIZES,
+from silkern.cuda import attend_cuda, combine_cuda, fold_cuda, localize_cuda
+from silkern.errors import SilkernError
+from silkern.geometry import MAX_ROW_WIDTH, MAX_STRANDS
+from silkern.mlx import attend_mlx, combine_mlx, fold_mlx, localize_mlx
+from silkern.reference import (
+    Partial,
+    attend_reference,
+    combine_reference,
+    fold_reference,
     localize_reference,
 )
-from silkern.errors import LocalizationError
-from silkern.kernels import localize_hierarchical, localize_rowwise
-from silkern.mlx import localize_mlx
-from silkern.verify import CellReport, ConformanceReport, conformance
-from silkern.workspace import workspace_shapes
+from silkern.verify import conformance, conformance_mlx
 
-if TYPE_CHECKING:
-    from silkern.mlx_verify import MLXConformanceReport
-
-
-__version__ = "2.2.0"
-
-
-def conformance_mlx(
-    *, backend: str = "both", matrix: Sequence[dict[str, int | bool]] | None = None,
-    batch: int = 8, seed: int = 0, repeats: int = 3,
-) -> MLXConformanceReport:
-    """Verify Apple backends; see :func:`silkern.mlx_verify.conformance_mlx`."""
-    from silkern.mlx_verify import conformance_mlx as run
-
-    return run(backend=backend, matrix=matrix, batch=batch, seed=seed, repeats=repeats)
-
+__version__ = "3.0.0"
 
 __all__ = [
-    "DEFAULT_TILE_SIZE",
     "MAX_ROW_WIDTH",
-    "SUPPORTED_TILE_SIZES",
-    "CellReport",
-    "ConformanceReport",
-    "LocalizationError",
+    "MAX_STRANDS",
+    "Partial",
+    "SilkernError",
+    "attend_cuda",
+    "attend_mlx",
+    "attend_reference",
+    "combine_cuda",
+    "combine_mlx",
+    "combine_reference",
     "conformance",
     "conformance_mlx",
-    "localize_hierarchical",
+    "fold_cuda",
+    "fold_mlx",
+    "fold_reference",
+    "localize_cuda",
     "localize_mlx",
     "localize_reference",
-    "localize_rowwise",
-    "workspace_shapes",
 ]

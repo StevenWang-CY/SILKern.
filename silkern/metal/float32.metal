@@ -1,12 +1,12 @@
-// The arithmetic of silkern/float32.py. No operation may be fused, reordered, or
-// approximated: every fma below is written out, and nothing else may become one.
+// The arithmetic of silkern/float32.py: no operation may be reordered or approximated,
+// and every multiply-add is written as an fma, so there is nothing left to fuse.
 #pragma METAL fp math_mode(safe)
 #pragma METAL fp contract(off)
 
 // exp(x) for x <= 0; zero below exp(-64). exp(0) is exactly 1.
 inline float weight_of(float x) {
     if (!(x > -64.0f)) return 0.0f;
-    const float n = rint(x * 1.44269504f);
+    const float n = fma(x, 1.44269504f, 12582912.0f) - 12582912.0f;  // nearest integer
     const float r = fma(n, -1.42860677e-6f, fma(n, -0.693145751953125f, x));
     float p = 0.0013814538f;
     p = fma(p, r, 0.008368745f);

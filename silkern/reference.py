@@ -27,7 +27,7 @@ from itertools import accumulate
 from numbers import Integral
 from typing import Any, NamedTuple
 
-from silkern.errors import LocalizationError
+from silkern.errors import SilkernError
 from silkern.float32 import exp, fma, single
 from silkern.geometry import MAX_ROW_WIDTH, Geometry
 
@@ -53,17 +53,17 @@ class Partial(NamedTuple):
 
 
 def _rows(name: str, value: Iterable) -> list[list[int]]:
-    """A nonempty rectangular list of integer rows, or a LocalizationError."""
+    """A nonempty rectangular list of integer rows, or a SilkernError."""
     try:
         rows = [list(row) for row in value]
     except TypeError as exc:
-        raise LocalizationError(f"{name} must be a sequence of integer rows") from exc
+        raise SilkernError(f"{name} must be a sequence of integer rows") from exc
     if not rows or not rows[0] or any(len(row) != len(rows[0]) for row in rows):
-        raise LocalizationError(f"{name} must be nonempty and rectangular")
+        raise SilkernError(f"{name} must be nonempty and rectangular")
     for row in rows:
         for item in row:
             if not isinstance(item, Integral) or isinstance(item, bool):
-                raise LocalizationError(f"{name} must contain integers, not {type(item).__name__}")
+                raise SilkernError(f"{name} must contain integers, not {type(item).__name__}")
     return [[int(item) for item in row] for row in rows]
 
 
@@ -96,9 +96,9 @@ def localize_reference(
     selection = _rows("tokens", tokens)
     requests = _rows("req_ids", [req_ids])[0]
     if len(requests) != len(selection):
-        raise LocalizationError("req_ids must contain one request id per row")
+        raise SilkernError("req_ids must contain one request id per row")
     if len(selection[0]) > MAX_ROW_WIDTH:
-        raise LocalizationError(f"row width exceeds {MAX_ROW_WIDTH}")
+        raise SilkernError(f"row width exceeds {MAX_ROW_WIDTH}")
 
     slots, counts = [], []
     for request, row in zip(requests, selection, strict=True):
@@ -144,12 +144,15 @@ def _strand(
         chunk = slots[start : start + CHUNK]
         logits = [_dot(query, keys[slot]) for slot in chunk]
         top = max(peak, *logits)
-        rescale = exp(single(peak - top))
-        total, weight, peak = [single(v * rescale) for v in total], single(weight * rescale), top
-        for slot, logit in zip(chunk, logits, strict=True):
-            w = exp(single(logit - peak))
-            weight = single(weight + w)
+        weights = [exp(single(logit - top)) for logit in logits]
+        rescale, peak = exp(single(peak - top)), top
+        total = [single(v * rescale) for v in total]
+        for slot, w in zip(chunk, weights, strict=True):
             total = [fma(w, v, t) for v, t in zip(values[slot], total, strict=True)]
+        added = 0.0
+        for w in weights:
+            added = single(added + w)
+        weight = fma(weight, rescale, added)
     return total, weight, peak
 
 
@@ -166,7 +169,7 @@ def attend_reference(
     heads, groups = len(queries[0]), len(keys[0])
     key_dim, value_dim = len(keys[0][0]), len(values[0][0])
     if heads % groups or key_dim % LANES or value_dim % LANES:
-        raise LocalizationError(
+        raise SilkernError(
             f"heads must be a multiple of groups, and key_dim and value_dim of {LANES}"
         )
     factor = single(key_dim**-0.5 if scale is None else scale)
@@ -204,7 +207,7 @@ def _fold(partials: Sequence[Partial]) -> list:
     """Rows of ``(values, weight, peak)`` per head, after folding every part of every rank."""
     sizes = {len(partial.peak) for partial in partials}
     if len(sizes) != 1 or any(n & (n - 1) for n in (len(partials), *sizes)):
-        raise LocalizationError("partials must be a power of two of ranks with equal parts each")
+        raise SilkernError("partials must be a power of two of ranks with equal parts each")
     leaves = [
         [list(zip(*row, strict=True)) for row in zip(p.values[i], p.weight[i], p.peak[i], strict=True)]
         for i in range(sizes.pop()) for p in partials

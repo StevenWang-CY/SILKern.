@@ -12,7 +12,7 @@ from functools import cache
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any
 
-from silkern.errors import LocalizationError
+from silkern.errors import SilkernError
 from silkern.geometry import INT32_MAX, MAX_ROW_WIDTH, Geometry
 from silkern.reference import LANES, Partial
 
@@ -38,7 +38,7 @@ def _load_mlx() -> Any:
     try:
         import mlx.core as mx
     except Exception as exc:  # A broken installation can fail with any error type.
-        raise LocalizationError(
+        raise SilkernError(
             "MLX is unavailable; install silkern[mlx] with a native arm64 Python on "
             f"Apple silicon ({type(exc).__name__}: {exc})"
         ) from exc
@@ -63,18 +63,18 @@ def _stream(mx: Any, stream: StreamLike | None) -> tuple[Any, bool]:
     if isinstance(stream, (mx.Device, mx.DeviceType)):
         stream = mx.default_stream(stream)
     elif not isinstance(stream, (mx.Stream, mx.ThreadLocalStream)):
-        raise LocalizationError("stream must be an MLX stream or device")
+        raise SilkernError("stream must be an MLX stream or device")
     return stream, stream.device == mx.gpu and mx.metal.is_available()
 
 
 def _array(mx: Any, name: str, value: Any, ndim: int, dtypes: tuple) -> tuple[int, ...]:
     if not isinstance(value, mx.array):
-        raise LocalizationError(f"{name} must be an mlx.core.array")
+        raise SilkernError(f"{name} must be an mlx.core.array")
     if value.dtype not in dtypes:
         expected = " or ".join(str(dtype).removeprefix("mlx.core.") for dtype in dtypes)
-        raise LocalizationError(f"{name} must have dtype {expected}, not {value.dtype}")
+        raise SilkernError(f"{name} must have dtype {expected}, not {value.dtype}")
     if value.ndim != ndim or not value.size:
-        raise LocalizationError(f"{name} must be a nonempty {ndim}-dimensional array")
+        raise SilkernError(f"{name} must be a nonempty {ndim}-dimensional array")
     return value.shape
 
 
@@ -158,9 +158,9 @@ def localize_mlx(
     _array(mx, "block_table", block_table, 2, (mx.int32,))
     rows, width = _array(mx, "tokens", tokens, 2, (mx.int32,))
     if rows != batch:
-        raise LocalizationError("req_ids must contain one request id per row")
+        raise SilkernError("req_ids must contain one request id per row")
     if width > MAX_ROW_WIDTH:
-        raise LocalizationError(f"row width exceeds {MAX_ROW_WIDTH}")
+        raise SilkernError(f"row width exceeds {MAX_ROW_WIDTH}")
     target, metal = _stream(mx, stream)
     if metal:
         slots, counts = _kernel("localize")(
@@ -182,7 +182,7 @@ def localize_mlx(
 def _require_metal(mx: Any, stream: StreamLike | None) -> Any:
     target, metal = _stream(mx, mx.gpu if stream is None and mx.metal.is_available() else stream)
     if not metal:
-        raise LocalizationError("attention needs a Metal GPU stream; use attend_reference elsewhere")
+        raise SilkernError("attention needs a Metal GPU stream; use attend_reference elsewhere")
     return target
 
 
@@ -217,16 +217,16 @@ def attend_mlx(
         counts = counts[:, None]
     lengths, segments = _array(mx, "counts", counts, 2, (mx.int32,))
     if dim != key_dim or [*same] != [cache_size, groups] or values.dtype != keys.dtype:
-        raise LocalizationError("keys and values must be one cache whose key_dim matches queries")
+        raise SilkernError("keys and values must be one cache whose key_dim matches queries")
     if rows != batch or lengths != batch:
-        raise LocalizationError("slots and counts must have one row per query")
+        raise SilkernError("slots and counts must have one row per query")
     if heads % groups or key_dim % LANES or value_dim % LANES:
-        raise LocalizationError(
+        raise SilkernError(
             f"heads must be a multiple of groups, and key_dim and value_dim of {LANES}"
         )
     parts = min(4, segments) if parts is None else parts
     if not isinstance(parts, int) or parts < 1 or segments % parts or parts & (parts - 1):
-        raise LocalizationError(f"parts must be a power of two that divides {segments}")
+        raise SilkernError(f"parts must be a power of two that divides {segments}")
     shared = next(n for n in range(_MAX_SHARED, 0, -1) if heads // groups % n == 0)
     strands = segments // parts
     return Partial(*_kernel("attend")(
@@ -248,11 +248,11 @@ def _fold(partials: Sequence[Partial], *, normalize: bool, stream: StreamLike | 
     target = _require_metal(mx, stream)
     shapes = {partial.values.shape for partial in partials}
     if len(shapes) != 1:
-        raise LocalizationError("partials must have one shape")
+        raise SilkernError("partials must have one shape")
     parts, batch, heads, dim = shapes.pop()
     leaves = parts * len(partials)
     if leaves & (leaves - 1):
-        raise LocalizationError("partials must be a power of two of ranks with equal parts each")
+        raise SilkernError("partials must be a power of two of ranks with equal parts each")
     # Part p of rank r is leaf p * ranks + r, which keeps every rank's strands in one subtree.
     fields = [
         field[0] if len(field) == 1 else mx.stack(field, axis=1, stream=target)
