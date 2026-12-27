@@ -1,37 +1,21 @@
-"""Render SILKern's brand assets and README icons as self-contained SVGs.
-
-The mark is three index threads that enter spread out and leave packed against
-a rail: scattered selections become dense slots. The blue thread passes over the
-ink thread and under the orange one, so the threads read as woven rather than
-merely crossing; the gaps are masks, so they work on any background. The
-wordmark is Manrope (SIL Open Font License 1.1, ``tools/fonts``) converted to
-outlines, so no font is fetched or embedded. The icons reuse the figure glyphs
-of ``figure_style``, so the README and the figures share one line grammar.
-
-Run from the repository root:
+"""Render SILKern's mark, wordmark and social card as self-contained SVGs.
 
     python tools/render_brand.py
+
+The mark is three threads that enter spread out and leave packed against a rail. The blue
+one passes over the ink one and under the orange one, so they read as woven; the gaps are
+masks, so they work on any background. The wordmark is Manrope converted to outlines (SIL
+Open Font License 1.1, ``tools/fonts``).
 """
 
 from __future__ import annotations
 
-from figure_style import (
-    ASSETS,
-    GLYPHS,
-    NOTE,
-    ROOT,
-    VALUE,
-    Figure,
-    _fmt,
-    glyph_element,
-    measure,
-)
+from figure_style import ASSETS, ROOT, Figure, number
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
-
-from silkern import localize_reference
+from render_figures import DEGREES, TREE, TREE_CSS, outputs, tree
 
 FONT = ROOT / "tools" / "fonts" / "Manrope-SILKern.ttf"
 
@@ -54,18 +38,9 @@ def _css(palette: dict[str, str]) -> str:
     )
 
 
-def _icon_css(palette: dict[str, str]) -> str:
-    return f".icon{{stroke:{palette['ink']}}}.icon .solid{{fill:{palette['ink']}}}"
-
-
 STYLE = (
     "<style>.thread-ink,.thread-blue,.thread-orange{fill:none;stroke-linecap:round}"
     f"{_css(LIGHT)}@media (prefers-color-scheme:dark){{{_css(DARK)}}}</style>"
-)
-ICON_STYLE = (
-    "<style>.icon{fill:none;stroke-linecap:round;stroke-linejoin:round}"
-    ".icon .solid{stroke:none}"
-    f"{_icon_css(LIGHT)}@media (prefers-color-scheme:dark){{{_icon_css(DARK)}}}</style>"
 )
 FONT_NOTICE = (
     "<!-- Wordmark outlines from Manrope, SIL Open Font License 1.1 "
@@ -80,7 +55,7 @@ def _thread(name: str) -> str:
 
 def mark(prefix: str) -> str:
     """The woven mark's elements in its 64-unit box; ``prefix`` keeps mask ids unique."""
-    cut = _fmt(STROKE + 2 * GAP)
+    cut = number(STROKE + 2 * GAP)
 
     def mask(name: str, over: str) -> str:
         return (
@@ -97,8 +72,8 @@ def mark(prefix: str) -> str:
         f'<path class="thread-blue" d="{_thread("blue")}" stroke-width="{STROKE}" '
         f'mask="url(#{prefix}-under-orange)"/>'
         f'<path class="thread-orange" d="{_thread("orange")}" stroke-width="{STROKE}"/>'
-        f'<rect class="brand-ink" x="{_fmt(x)}" y="{_fmt(y)}" width="{_fmt(w)}" height="{_fmt(h)}" '
-        f'rx="{_fmt(w / 2)}"/>'
+        f'<rect class="brand-ink" x="{number(x)}" y="{number(y)}" width="{number(w)}" height="{number(h)}" '
+        f'rx="{number(w / 2)}"/>'
     )
 
 
@@ -139,7 +114,7 @@ def outline(text: str, weight: int, size: float, x: float, y: float) -> tuple[st
     names = [font.getBestCmap()[ord(char)] for char in text]
     glyphs, metrics = font.getGlyphSet(), font["hmtx"].metrics
     scale = size / font["head"].unitsPerEm
-    pen = SVGPathPen(glyphs, ntos=_fmt)
+    pen = SVGPathPen(glyphs, ntos=number)
     advance = 0.0
     for k, name in enumerate(names):
         glyphs[name].draw(TransformPen(pen, (scale, 0, 0, -scale, x + advance, y)))
@@ -160,7 +135,7 @@ def lockup(prefix: str, size: float, x: float, baseline: float) -> tuple[str, fl
     top = baseline - cap / 2 - (RAIL[1] + RAIL[3] / 2) * scale
     left = x - 3.25 * scale  # the threads' round caps start at the box's x 3.25
     parts = [
-        f'<g transform="translate({_fmt(left)} {_fmt(top)}) scale({scale:.5f})">{mark(prefix)}</g>'
+        f'<g transform="translate({number(left)} {number(top)}) scale({scale:.5f})">{mark(prefix)}</g>'
     ]
     pen_x = left + (RAIL[0] + RAIL[2]) * scale + size * 0.30
     for text, weight in (("SIL", 800), ("Kern", 500)):
@@ -170,11 +145,11 @@ def lockup(prefix: str, size: float, x: float, baseline: float) -> tuple[str, fl
     return "".join(parts), pen_x
 
 
-def _svg(width: float, height: float, label: str, body: str, *, head: str = FONT_NOTICE + STYLE):
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{_fmt(width)}" height="{_fmt(height)}" '
-        f'viewBox="0 0 {_fmt(width)} {_fmt(height)}" role="img" aria-label="{label}">'
-        f"{head}{body}</svg>\n"
+def _write(name: str, width: float, height: float, label: str, body: str) -> None:
+    size = f'width="{number(width)}" height="{number(height)}"'
+    (ASSETS / name).write_text(
+        f'<svg xmlns="http://www.w3.org/2000/svg" {size} viewBox="0 0 {number(width)} {number(height)}" '
+        f'role="img" aria-label="{label}">{FONT_NOTICE}{STYLE}{body}</svg>\n'
     )
 
 
@@ -187,81 +162,34 @@ def render_logo() -> None:
     baseline = pad + half + cap / 2
     body, right = lockup("logo-text", size, pad, baseline)
     height = 2 * (pad + half)
-    paper = f'<rect class="brand-paper" width="{_fmt(right + pad)}" height="{_fmt(height)}"/>'
-    (ASSETS / "logo-text.svg").write_text(
-        _svg(right + pad, height, "SILKern: woven index threads beside the wordmark",
-             paper + body)
-    )
-    (ASSETS / "logo.svg").write_text(
-        _svg(64, 64, "SILKern mark: three woven index threads packed against a rail",
-             mark("logo"))
-    )
-
-
-def render_icons() -> None:
-    """README icons: the figure glyphs alone on their 16-unit canvas, in ink."""
-    (ASSETS / "icons").mkdir(exist_ok=True)
-    labels = {
-        "cpu": "Processor",
-        "soc": "System on a chip",
-        "gpu": "Accelerator module",
-    }
-    for name, label in labels.items():
-        parts = "".join(glyph_element(element, attrs) for element, attrs in GLYPHS[name])
-        body = f'<g class="icon" stroke-width="1.5">{parts}</g>'
-        (ASSETS / "icons" / f"{name}.svg").write_text(_svg(16, 16, label, body, head=ICON_STYLE))
+    paper = f'<rect class="brand-paper" width="{number(right + pad)}" height="{number(height)}"/>'
+    _write("logo-text.svg", right + pad, height, "SILKern: woven threads beside the wordmark",
+           paper + body)
+    _write("logo.svg", 64, 64, "SILKern mark: three woven threads packed against a rail", mark("logo"))
 
 
 def render_banner() -> None:
-    """The 1280 x 640 social card; ``cover.png`` is its raster."""
-    s = Figure(1280, 640, "SILKern", "")
-    s.description = (
-        "SILKern social card: the woven mark and wordmark; the line 'Deterministic "
-        "sparse-index localization for context-parallel attention'; a selection row "
-        "[8, 5, 130, 7, -1, 262] becoming rank 0's slots [708, 129, 451, -1, -1, -1]; and "
-        "the three platforms: the Python reference, Apple silicon with MLX and Metal, and "
-        "NVIDIA GPUs with Triton."
-    )
-    body, right = lockup("banner", 112, 0, 0)
-    width = right
-    x0 = (1280 - width) / 2
-    s.raw(STYLE + f'<g transform="translate({_fmt(x0)} 214)">{body}</g>')
-    s.text(640, 290, "Deterministic sparse-index localization for context-parallel attention",
-           size=34, anchor="middle")
-    row = [8, 5, 130, 7, "−1", 262]
-    slots, counts = localize_reference([0], [[11, 2, 7, 5]], [[8, 5, 130, 7, -1, 262]],
-                                       block_size=64, dcp_size=2, dcp_rank=0)
-    assert slots == [[708, 129, 451, -1, -1, -1]] and counts == [3]
-    cell, y = 58, 360
-    left_x, right_x = 640 - 52 - 6 * cell, 640 + 52
-    s.strip(left_x, y, row, cell=cell, height=40, size=VALUE + 4,
-            hues={0: "blue", 1: "gray", 2: "orange", 3: "gray", 5: "green"}, quiet=(4,))
-    s.strip(right_x, y, [708, 129, 451, "−1", "−1", "−1"], cell=cell, height=40, size=VALUE + 4,
-            hues={0: "blue", 1: "orange", 2: "green"}, bold=True, quiet=(3, 4, 5))
-    s.line([(640 - 34, y + 20), (640 + 34, y + 20)], cls="flow", arrow=True)
-    s.text(left_x + 3 * cell, y + 70, "selected positions", size=NOTE + 4, anchor="middle",
-           cls="soft")
-    s.text(right_x + 3 * cell, y + 70, "rank 0's KV-cache slots", size=NOTE + 4,
-           anchor="middle", cls="soft")
-    s.rule(64, 1216, 532, cls="rule")
-    items = (
-        ("cpu", "Python reference"),
-        ("soc", "Apple silicon · MLX and Metal"),
-        ("gpu", "NVIDIA GPUs · Triton"),
-    )
-    gap, size = 64, 26
-    widths = [38 + measure(label, size) for _, label in items]
-    x = (1280 - sum(widths) - gap * (len(items) - 1)) / 2
-    for (glyph, label), width in zip(items, widths, strict=True):
-        s.glyph(glyph, x, 559, 28)
-        s.text(x + 38, 581, label, size=size)
-        x += width + gap
+    """The 1280 x 640 social card; ``cover.png`` is a screenshot of it."""
+    output = outputs()[True, 1]
+    s = Figure(1280, 640, "SILKern", (
+        "The woven mark and wordmark; the line 'Sparse-attention kernels with bit-identical output "
+        "at every degree of context parallelism'; and one reduction tree drawn on one, two and "
+        f"four ranks, with the same output, {output}, below each."), TREE_CSS)
+    body, width = lockup("banner", 104, 0, 0)
+    s.items.append(f'{STYLE}<g transform="translate({number(640 - width / 2)} 158)">{body}</g>')
+    s.text(640, 236, "Sparse-attention kernels with bit-identical output", anchor="middle", size=34)
+    s.text(640, 280, "at every degree of context parallelism", anchor="middle", size=34)
+    for column, degree in enumerate(DEGREES):
+        x = 640 + (column - 1) * (TREE + 70) - TREE / 2
+        s.text(x + TREE / 2, 358, "1 rank" if degree == 1 else f"{degree} ranks", "soft",
+               anchor="middle", size=26)
+        across, below = tree(s, x, 378, degree, True, named=False)
+        s.text(across, below + 32, output, anchor="middle", size=26)
     s.save("banner.svg")
 
 
 def main() -> None:
     render_logo()
-    render_icons()
     render_banner()
 
 

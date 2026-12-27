@@ -1,231 +1,227 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="598" viewBox="0 0 1120 598" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="596" viewBox="0 0 1120 596" role="img" aria-labelledby="title desc">
 <title id="title">The same tree on one, two and four ranks</title>
-<desc id="desc">Sixteen selected tokens reduced on 1, 2 and 4 ranks. Top row, the usual practice: each rank reduces all its tokens to one partial result, so the tree has one, two or four leaves and the output is 0.29785550, 0.29785541, 0.29785547. Bottom row, SILKern: the tokens always form the same four strands and the same tree, only the rank boxes around it change, and the output is 0.29785547 every time.</desc>
-<!-- Text is set in subsets of STIX Two Text and STIX Two Math, SIL Open Font License 1.1 (tools/fonts/OFL.txt). -->
-<style>@font-face{font-family:'SILKern Text';font-style:normal;font-weight:400;src:url(data:font/woff;base64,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) format('woff')}svg{--ink:#1f2328;--soft:#3d444d;--mute:#656d76;--frame:#57606a;--wire:#6e7781;--rule:#d0d7de;--grid:#e8ebef;--paper:#ffffff;--blue:#2563b0;--blue-w:#c0d6f2;--blue-a:#e5eefa;--orange:#bd5521;--orange-w:#f7d2bb;--orange-a:#fbeadf;--green:#257a58;--green-w:#c9e8da;--green-a:#e1f1e9;--violet:#6e52a3;--violet-w:#d3c8ea;--violet-a:#ede8f6;--gray:#57606a;--gray-w:#dde1e6;--gray-a:#f0f2f4;--accent:#2563b0;--compare:#c5cbd2}@media(prefers-color-scheme:dark){svg{--ink:#e6edf3;--soft:#c9d1d9;--mute:#9198a1;--frame:#8b949e;--wire:#7d8590;--rule:#3d444d;--grid:#262c34;--paper:#0d1117;--blue:#6fa8ee;--blue-w:#203d5f;--blue-a:#131b25;--orange:#ef9a63;--orange-w:#65371a;--orange-a:#271911;--green:#5ec49a;--green-w:#2d5341;--green-a:#16221c;--violet:#b49ce6;--violet-w:#392a55;--violet-a:#1d1828;--gray:#8b949e;--gray-w:#343b44;--gray-a:#1a1f26;--accent:#6fa8ee;--compare:#4f5761}}text{font-family:'SILKern Text','SILKern Math',serif;fill:var(--ink);font-synthesis:none;font-kerning:normal;white-space:pre}.i{font-style:italic}.b{font-weight:600}.mute{fill:var(--mute)}.soft{fill:var(--soft)}.blue{--c:var(--blue);--w:var(--blue-w);--a:var(--blue-a)}.orange{--c:var(--orange);--w:var(--orange-w);--a:var(--orange-a)}.green{--c:var(--green);--w:var(--green-w);--a:var(--green-a)}.violet{--c:var(--violet);--w:var(--violet-w);--a:var(--violet-a)}.gray{--c:var(--gray);--w:var(--gray-w);--a:var(--gray-a)}.accent{--c:var(--accent);--w:var(--accent-w);--a:var(--accent-a)}.tint{fill:var(--c)}.wash{fill:var(--w)}.area{fill:var(--a)}.wire{fill:none;stroke:var(--wire);stroke-width:1.35;stroke-linecap:round;stroke-linejoin:round}.head{fill:var(--wire)}.trace{fill:none;stroke:var(--c);stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}.trace-head{fill:var(--c)}.flow{fill:none;stroke:var(--soft);stroke-width:1.35;stroke-linecap:round;stroke-linejoin:round}.flow-head{fill:var(--soft)}.casing{fill:none;stroke:var(--paper);stroke-width:5.5;stroke-linecap:round}.mask{fill:none;stroke:var(--wire);stroke-width:1.35;stroke-dasharray:3.5 3;stroke-linecap:butt}.frame{fill:none;stroke:var(--frame);stroke-width:1.2}.divider{fill:none;stroke:var(--rule);stroke-width:1.0}.rule{fill:none;stroke:var(--rule);stroke-width:1.2}.grid{fill:none;stroke:var(--grid);stroke-width:1.2}.axis{fill:none;stroke:var(--frame);stroke-width:1.2}.zone{fill:none;stroke:var(--wire);stroke-width:1.0;stroke-dasharray:4 3}.paper{fill:var(--paper)}.compare{fill:var(--compare)}.ring{fill:var(--paper);stroke:var(--wire);stroke-width:1.35}.span{fill:none;stroke:var(--compare);stroke-width:2.5;stroke-linecap:butt}.leader{fill:none;stroke:var(--rule);stroke-width:1.0;stroke-dasharray:1 3}.dot{fill:var(--wire)}.frac{fill:none;stroke:var(--ink);stroke-width:1}.frac.tint{stroke:var(--c)}.glyph{fill:none;stroke:var(--ink);stroke-linecap:round;stroke-linejoin:round}.rule-frame{fill:none;stroke:var(--rule);stroke-width:1.2}.selector{fill:var(--paper);stroke:var(--frame);stroke-width:1.2;stroke-linejoin:round}.glyph .solid{fill:var(--ink);stroke:none}.accent-rule{fill:none;stroke:var(--accent)}svg{font-size:21px}svg{--outline:#27334a;--flow:#a7bbd3;--ground-a:#f4f2fa;--ground-b:#f3f5f7;--panel-line:#5c6675;--box:#ffffff;--ours:#dfeaf8;--ours-line:#2563b0;--memory:#f8f9fb;--bar-hi:#3a7bd5;--bar-soft:#c5d9f4;--bar-lo:#e3e7ee;--bar-mid:#b7bdc8;--bar-line:#2b3138;--margin:#fbeadf}@media(prefers-color-scheme:dark){svg{--outline:#c9d1d9;--flow:#506b8c;--ground-a:#17151f;--ground-b:#151a21;--panel-line:#8b949e;--box:#0d1117;--ours:#17283f;--ours-line:#6fa8ee;--memory:#11161d;--bar-hi:#5b9bf0;--bar-soft:#24405f;--bar-lo:#3a414b;--bar-mid:#68717d;--bar-line:#d0d7de;--margin:#2a1b12}}.p-box{fill:var(--box);stroke:var(--outline);stroke-width:1.7}.p-ours{fill:var(--ours);stroke:var(--ours-line);stroke-width:2.0}.p-panel-a{fill:var(--ground-a);stroke:var(--panel-line);stroke-width:1.4;stroke-dasharray:6 4}.p-panel-b{fill:var(--ground-b);stroke:var(--panel-line);stroke-width:1.4;stroke-dasharray:6 4}.p-memory{fill:var(--memory);stroke:var(--wire);stroke-width:1.2;stroke-dasharray:4 3}.p-base-fill{fill:var(--paper)}.p-flow{fill:none;stroke:var(--flow);stroke-width:3.4;stroke-linecap:butt;stroke-linejoin:round}.p-flow-head{fill:var(--flow)}.p-casing-a{fill:none;stroke:var(--ground-a);stroke-width:5.5;stroke-linecap:round}.p-casing-b{fill:none;stroke:var(--ground-b);stroke-width:5.5;stroke-linecap:round}.g-bar{stroke:var(--bar-line);stroke-width:1.1}.g-hi{fill:var(--bar-hi)}.g-soft{fill:var(--bar-soft)}.g-lo{fill:var(--bar-lo)}.g-mid{fill:var(--bar-mid)}.g-margin{fill:var(--margin)}</style>
-<rect class="paper" width="1120" height="598"/>
-<style>.rank{fill:var(--ground-b);stroke:var(--wire);stroke-width:1.1}.token{fill:var(--w);stroke:var(--c);stroke-width:1.1}.edge{fill:none;stroke:var(--outline);stroke-width:1.6}.crossing{fill:none;stroke:var(--flow);stroke-width:3.4}.node{fill:var(--outline)}</style>
-<text x="186" y="30" text-anchor="middle">1 rank</text>
-<rect x="20" y="106" width="332" height="95" rx="6" class="rank"/>
-<text x="186" y="127" text-anchor="middle" class="soft" font-size="18">rank 0</text>
-<rect x="66" y="138" width="15" height="17" class="blue token"/>
-<rect x="81" y="138" width="15" height="17" class="green token"/>
-<rect x="96" y="138" width="15" height="17" class="orange token"/>
-<rect x="111" y="138" width="15" height="17" class="violet token"/>
-<rect x="126" y="138" width="15" height="17" class="violet token"/>
-<rect x="141" y="138" width="15" height="17" class="blue token"/>
-<rect x="156" y="138" width="15" height="17" class="orange token"/>
-<rect x="171" y="138" width="15" height="17" class="green token"/>
-<rect x="186" y="138" width="15" height="17" class="green token"/>
-<rect x="201" y="138" width="15" height="17" class="orange token"/>
-<rect x="216" y="138" width="15" height="17" class="blue token"/>
-<rect x="231" y="138" width="15" height="17" class="violet token"/>
-<rect x="246" y="138" width="15" height="17" class="orange token"/>
-<rect x="261" y="138" width="15" height="17" class="violet token"/>
-<rect x="276" y="138" width="15" height="17" class="green token"/>
-<rect x="291" y="138" width="15" height="17" class="blue token"/>
-<path d="M186 155L186 184" class="edge"/>
-<path d="M186 184L186 292" class="edge"/>
-<circle cx="186" cy="184" r="5" class="node"/>
-<text x="139" y="314" font-size="20">0.297855</text>
-<text x="213.2" y="314" class="orange tint" font-size="20">50</text>
+<desc id="desc">Sixteen selected tokens reduced on 1, 2 and 4 ranks. Top row, the usual practice: each rank reduces its tokens to one partial result, so the tree has one, two or four leaves and the output is 0.29785550, 0.29785541, 0.29785547. Bottom row, SILKern: the tokens always form the same four strands and the same tree, only the rank boxes around it change, and the output is 0.29785547 every time.</desc>
+<!-- Text: a subset of STIX Two Text, SIL Open Font License 1.1 (tools/fonts/OFL.txt) -->
+<style>@font-face{font-family:'SILKern Text';src:url(data:font/woff;base64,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) format('woff')}svg{--ink:#1f2328;--soft:#3d444d;--mute:#656d76;--paper:#ffffff;--edge:#27334a;--flow:#a7bbd3;--frame:#6e7781;--ground:#f3f5f7;--rule:#d0d7de;--grid:#e8ebef;--blue:#2563b0;--blue-w:#c0d6f2;--orange:#bd5521;--orange-w:#f7d2bb;--green:#257a58;--green-w:#c9e8da;--violet:#6e52a3;--violet-w:#d3c8ea;--ours:#3a7bd5;--gray-1:#b1b9c3;--gray-2:#7b848f;--gray-3:#30363d}@media(prefers-color-scheme:dark){svg{--ink:#e6edf3;--soft:#c9d1d9;--mute:#9198a1;--paper:#0d1117;--edge:#c9d1d9;--flow:#506b8c;--frame:#7d8590;--ground:#151a21;--rule:#3d444d;--grid:#262c34;--blue:#6fa8ee;--blue-w:#203d5f;--orange:#ef9a63;--orange-w:#65371a;--green:#5ec49a;--green-w:#2d5341;--violet:#b49ce6;--violet-w:#392a55;--ours:#5b9bf0;--gray-1:#535c67;--gray-2:#8b949e;--gray-3:#d0d7de}}text{font:18px 'SILKern Text',serif;fill:var(--ink);white-space:pre}.title{font-size:21px}.soft{fill:var(--soft)}.mute{fill:var(--mute)}.paper{fill:var(--paper)}.rule{fill:none;stroke:var(--rule);stroke-width:1.2}.rank{fill:var(--ground);stroke:var(--frame);stroke-width:1.1}.inside{fill:none;stroke:var(--edge);stroke-width:1.6}.between{fill:none;stroke:var(--flow);stroke-width:3.4}.node{fill:var(--edge)}.varies{fill:var(--orange)}.blue{fill:var(--blue-w);stroke:var(--blue);stroke-width:1.1}.orange{fill:var(--orange-w);stroke:var(--orange);stroke-width:1.1}.green{fill:var(--green-w);stroke:var(--green);stroke-width:1.1}.violet{fill:var(--violet-w);stroke:var(--violet);stroke-width:1.1}</style>
+<rect class="paper" width="1120" height="596"/>
+<text x="186" y="30" text-anchor="middle" class="title">1 rank</text>
+<rect x="20" y="104" width="332" height="95" rx="6" class="rank"/>
+<text x="186" y="125" text-anchor="middle" class="soft">rank 0</text>
+<rect x="66" y="136" width="15" height="17" class="blue"/>
+<rect x="81" y="136" width="15" height="17" class="green"/>
+<rect x="96" y="136" width="15" height="17" class="orange"/>
+<rect x="111" y="136" width="15" height="17" class="violet"/>
+<rect x="126" y="136" width="15" height="17" class="violet"/>
+<rect x="141" y="136" width="15" height="17" class="blue"/>
+<rect x="156" y="136" width="15" height="17" class="orange"/>
+<rect x="171" y="136" width="15" height="17" class="green"/>
+<rect x="186" y="136" width="15" height="17" class="green"/>
+<rect x="201" y="136" width="15" height="17" class="orange"/>
+<rect x="216" y="136" width="15" height="17" class="blue"/>
+<rect x="231" y="136" width="15" height="17" class="violet"/>
+<rect x="246" y="136" width="15" height="17" class="orange"/>
+<rect x="261" y="136" width="15" height="17" class="violet"/>
+<rect x="276" y="136" width="15" height="17" class="green"/>
+<rect x="291" y="136" width="15" height="17" class="blue"/>
+<path d="M186 153L186 182" class="inside"/>
+<path d="M186 182L186 290" class="inside"/>
+<circle cx="186" cy="182" r="5" class="node"/>
+<text x="186" y="313" text-anchor="middle" class="title">0.297855<tspan class="varies">50</tspan></text>
 <rect x="20" y="380" width="332" height="171" rx="6" class="rank"/>
-<text x="186" y="401" text-anchor="middle" class="soft" font-size="18">rank 0</text>
-<rect x="30" y="412" width="15" height="17" class="blue token"/>
-<rect x="45" y="412" width="15" height="17" class="blue token"/>
-<rect x="60" y="412" width="15" height="17" class="blue token"/>
-<rect x="75" y="412" width="15" height="17" class="blue token"/>
-<path d="M60 429L60 458" class="edge"/>
-<rect x="114" y="412" width="15" height="17" class="green token"/>
-<rect x="129" y="412" width="15" height="17" class="green token"/>
-<rect x="144" y="412" width="15" height="17" class="green token"/>
-<rect x="159" y="412" width="15" height="17" class="green token"/>
-<path d="M144 429L144 458" class="edge"/>
-<rect x="198" y="412" width="15" height="17" class="orange token"/>
-<rect x="213" y="412" width="15" height="17" class="orange token"/>
-<rect x="228" y="412" width="15" height="17" class="orange token"/>
-<rect x="243" y="412" width="15" height="17" class="orange token"/>
-<path d="M228 429L228 458" class="edge"/>
-<rect x="282" y="412" width="15" height="17" class="violet token"/>
-<rect x="297" y="412" width="15" height="17" class="violet token"/>
-<rect x="312" y="412" width="15" height="17" class="violet token"/>
-<rect x="327" y="412" width="15" height="17" class="violet token"/>
-<path d="M312 429L312 458" class="edge"/>
-<path d="M60 458L60 490Q60 496 66 496L102 496" class="edge"/>
-<path d="M144 458L144 490Q144 496 138 496L102 496" class="edge"/>
-<path d="M228 458L228 490Q228 496 234 496L270 496" class="edge"/>
-<path d="M312 458L312 490Q312 496 306 496L270 496" class="edge"/>
+<text x="186" y="401" text-anchor="middle" class="soft">rank 0</text>
+<rect x="30" y="412" width="15" height="17" class="blue"/>
+<rect x="45" y="412" width="15" height="17" class="blue"/>
+<rect x="60" y="412" width="15" height="17" class="blue"/>
+<rect x="75" y="412" width="15" height="17" class="blue"/>
+<path d="M60 429L60 458" class="inside"/>
+<rect x="114" y="412" width="15" height="17" class="green"/>
+<rect x="129" y="412" width="15" height="17" class="green"/>
+<rect x="144" y="412" width="15" height="17" class="green"/>
+<rect x="159" y="412" width="15" height="17" class="green"/>
+<path d="M144 429L144 458" class="inside"/>
+<rect x="198" y="412" width="15" height="17" class="orange"/>
+<rect x="213" y="412" width="15" height="17" class="orange"/>
+<rect x="228" y="412" width="15" height="17" class="orange"/>
+<rect x="243" y="412" width="15" height="17" class="orange"/>
+<path d="M228 429L228 458" class="inside"/>
+<rect x="282" y="412" width="15" height="17" class="violet"/>
+<rect x="297" y="412" width="15" height="17" class="violet"/>
+<rect x="312" y="412" width="15" height="17" class="violet"/>
+<rect x="327" y="412" width="15" height="17" class="violet"/>
+<path d="M312 429L312 458" class="inside"/>
+<path d="M60 458L60 490Q60 496 66 496L102 496" class="inside"/>
+<path d="M144 458L144 490Q144 496 138 496L102 496" class="inside"/>
+<path d="M228 458L228 490Q228 496 234 496L270 496" class="inside"/>
+<path d="M312 458L312 490Q312 496 306 496L270 496" class="inside"/>
 <circle cx="60" cy="458" r="5" class="node"/>
 <circle cx="144" cy="458" r="5" class="node"/>
 <circle cx="228" cy="458" r="5" class="node"/>
 <circle cx="312" cy="458" r="5" class="node"/>
-<path d="M102 496L102 528Q102 534 108 534L186 534" class="edge"/>
-<path d="M270 496L270 528Q270 534 264 534L186 534" class="edge"/>
+<path d="M102 496L102 528Q102 534 108 534L186 534" class="inside"/>
+<path d="M270 496L270 528Q270 534 264 534L186 534" class="inside"/>
 <circle cx="102" cy="496" r="5" class="node"/>
 <circle cx="270" cy="496" r="5" class="node"/>
-<path d="M186 534L186 566" class="edge"/>
+<path d="M186 534L186 566" class="inside"/>
 <circle cx="186" cy="534" r="5" class="node"/>
-<text x="139" y="588" font-size="20">0.29785547</text>
-<text x="560" y="30" text-anchor="middle">2 ranks</text>
-<rect x="394" y="106" width="164" height="95" rx="6" class="rank"/>
-<text x="476" y="127" text-anchor="middle" class="soft" font-size="18">rank 0</text>
-<rect x="562" y="106" width="164" height="95" rx="6" class="rank"/>
-<text x="644" y="127" text-anchor="middle" class="soft" font-size="18">rank 1</text>
-<rect x="416" y="138" width="15" height="17" class="blue token"/>
-<rect x="431" y="138" width="15" height="17" class="green token"/>
-<rect x="446" y="138" width="15" height="17" class="blue token"/>
-<rect x="461" y="138" width="15" height="17" class="green token"/>
-<rect x="476" y="138" width="15" height="17" class="green token"/>
-<rect x="491" y="138" width="15" height="17" class="blue token"/>
-<rect x="506" y="138" width="15" height="17" class="green token"/>
-<rect x="521" y="138" width="15" height="17" class="blue token"/>
-<path d="M476 155L476 184" class="edge"/>
-<rect x="584" y="138" width="15" height="17" class="orange token"/>
-<rect x="599" y="138" width="15" height="17" class="violet token"/>
-<rect x="614" y="138" width="15" height="17" class="violet token"/>
-<rect x="629" y="138" width="15" height="17" class="orange token"/>
-<rect x="644" y="138" width="15" height="17" class="orange token"/>
-<rect x="659" y="138" width="15" height="17" class="violet token"/>
-<rect x="674" y="138" width="15" height="17" class="orange token"/>
-<rect x="689" y="138" width="15" height="17" class="violet token"/>
-<path d="M644 155L644 184" class="edge"/>
-<path d="M476 184L476 216Q476 222 482 222L560 222" class="crossing"/>
-<path d="M644 184L644 216Q644 222 638 222L560 222" class="crossing"/>
-<circle cx="476" cy="184" r="5" class="node"/>
-<circle cx="644" cy="184" r="5" class="node"/>
-<path d="M560 222L560 292" class="crossing"/>
-<circle cx="560" cy="222" r="5" class="node"/>
-<text x="513" y="314" font-size="20">0.297855</text>
-<text x="587.2" y="314" class="orange tint" font-size="20">41</text>
+<text x="186" y="589" text-anchor="middle" class="title">0.29785547</text>
+<text x="560" y="30" text-anchor="middle" class="title">2 ranks</text>
+<rect x="394" y="104" width="164" height="95" rx="6" class="rank"/>
+<text x="476" y="125" text-anchor="middle" class="soft">rank 0</text>
+<rect x="562" y="104" width="164" height="95" rx="6" class="rank"/>
+<text x="644" y="125" text-anchor="middle" class="soft">rank 1</text>
+<rect x="416" y="136" width="15" height="17" class="blue"/>
+<rect x="431" y="136" width="15" height="17" class="green"/>
+<rect x="446" y="136" width="15" height="17" class="blue"/>
+<rect x="461" y="136" width="15" height="17" class="green"/>
+<rect x="476" y="136" width="15" height="17" class="green"/>
+<rect x="491" y="136" width="15" height="17" class="blue"/>
+<rect x="506" y="136" width="15" height="17" class="green"/>
+<rect x="521" y="136" width="15" height="17" class="blue"/>
+<path d="M476 153L476 182" class="inside"/>
+<rect x="584" y="136" width="15" height="17" class="orange"/>
+<rect x="599" y="136" width="15" height="17" class="violet"/>
+<rect x="614" y="136" width="15" height="17" class="violet"/>
+<rect x="629" y="136" width="15" height="17" class="orange"/>
+<rect x="644" y="136" width="15" height="17" class="orange"/>
+<rect x="659" y="136" width="15" height="17" class="violet"/>
+<rect x="674" y="136" width="15" height="17" class="orange"/>
+<rect x="689" y="136" width="15" height="17" class="violet"/>
+<path d="M644 153L644 182" class="inside"/>
+<path d="M476 182L476 214Q476 220 482 220L560 220" class="between"/>
+<path d="M644 182L644 214Q644 220 638 220L560 220" class="between"/>
+<circle cx="476" cy="182" r="5" class="node"/>
+<circle cx="644" cy="182" r="5" class="node"/>
+<path d="M560 220L560 290" class="between"/>
+<circle cx="560" cy="220" r="5" class="node"/>
+<text x="560" y="313" text-anchor="middle" class="title">0.297855<tspan class="varies">41</tspan></text>
 <rect x="394" y="380" width="164" height="133" rx="6" class="rank"/>
-<text x="476" y="401" text-anchor="middle" class="soft" font-size="18">rank 0</text>
+<text x="476" y="401" text-anchor="middle" class="soft">rank 0</text>
 <rect x="562" y="380" width="164" height="133" rx="6" class="rank"/>
-<text x="644" y="401" text-anchor="middle" class="soft" font-size="18">rank 1</text>
-<rect x="404" y="412" width="15" height="17" class="blue token"/>
-<rect x="419" y="412" width="15" height="17" class="blue token"/>
-<rect x="434" y="412" width="15" height="17" class="blue token"/>
-<rect x="449" y="412" width="15" height="17" class="blue token"/>
-<path d="M434 429L434 458" class="edge"/>
-<rect x="488" y="412" width="15" height="17" class="green token"/>
-<rect x="503" y="412" width="15" height="17" class="green token"/>
-<rect x="518" y="412" width="15" height="17" class="green token"/>
-<rect x="533" y="412" width="15" height="17" class="green token"/>
-<path d="M518 429L518 458" class="edge"/>
-<rect x="572" y="412" width="15" height="17" class="orange token"/>
-<rect x="587" y="412" width="15" height="17" class="orange token"/>
-<rect x="602" y="412" width="15" height="17" class="orange token"/>
-<rect x="617" y="412" width="15" height="17" class="orange token"/>
-<path d="M602 429L602 458" class="edge"/>
-<rect x="656" y="412" width="15" height="17" class="violet token"/>
-<rect x="671" y="412" width="15" height="17" class="violet token"/>
-<rect x="686" y="412" width="15" height="17" class="violet token"/>
-<rect x="701" y="412" width="15" height="17" class="violet token"/>
-<path d="M686 429L686 458" class="edge"/>
-<path d="M434 458L434 490Q434 496 440 496L476 496" class="edge"/>
-<path d="M518 458L518 490Q518 496 512 496L476 496" class="edge"/>
-<path d="M602 458L602 490Q602 496 608 496L644 496" class="edge"/>
-<path d="M686 458L686 490Q686 496 680 496L644 496" class="edge"/>
+<text x="644" y="401" text-anchor="middle" class="soft">rank 1</text>
+<rect x="404" y="412" width="15" height="17" class="blue"/>
+<rect x="419" y="412" width="15" height="17" class="blue"/>
+<rect x="434" y="412" width="15" height="17" class="blue"/>
+<rect x="449" y="412" width="15" height="17" class="blue"/>
+<path d="M434 429L434 458" class="inside"/>
+<rect x="488" y="412" width="15" height="17" class="green"/>
+<rect x="503" y="412" width="15" height="17" class="green"/>
+<rect x="518" y="412" width="15" height="17" class="green"/>
+<rect x="533" y="412" width="15" height="17" class="green"/>
+<path d="M518 429L518 458" class="inside"/>
+<rect x="572" y="412" width="15" height="17" class="orange"/>
+<rect x="587" y="412" width="15" height="17" class="orange"/>
+<rect x="602" y="412" width="15" height="17" class="orange"/>
+<rect x="617" y="412" width="15" height="17" class="orange"/>
+<path d="M602 429L602 458" class="inside"/>
+<rect x="656" y="412" width="15" height="17" class="violet"/>
+<rect x="671" y="412" width="15" height="17" class="violet"/>
+<rect x="686" y="412" width="15" height="17" class="violet"/>
+<rect x="701" y="412" width="15" height="17" class="violet"/>
+<path d="M686 429L686 458" class="inside"/>
+<path d="M434 458L434 490Q434 496 440 496L476 496" class="inside"/>
+<path d="M518 458L518 490Q518 496 512 496L476 496" class="inside"/>
+<path d="M602 458L602 490Q602 496 608 496L644 496" class="inside"/>
+<path d="M686 458L686 490Q686 496 680 496L644 496" class="inside"/>
 <circle cx="434" cy="458" r="5" class="node"/>
 <circle cx="518" cy="458" r="5" class="node"/>
 <circle cx="602" cy="458" r="5" class="node"/>
 <circle cx="686" cy="458" r="5" class="node"/>
-<path d="M476 496L476 528Q476 534 482 534L560 534" class="crossing"/>
-<path d="M644 496L644 528Q644 534 638 534L560 534" class="crossing"/>
+<path d="M476 496L476 528Q476 534 482 534L560 534" class="between"/>
+<path d="M644 496L644 528Q644 534 638 534L560 534" class="between"/>
 <circle cx="476" cy="496" r="5" class="node"/>
 <circle cx="644" cy="496" r="5" class="node"/>
-<path d="M560 534L560 566" class="crossing"/>
+<path d="M560 534L560 566" class="between"/>
 <circle cx="560" cy="534" r="5" class="node"/>
-<text x="513" y="588" font-size="20">0.29785547</text>
-<text x="934" y="30" text-anchor="middle">4 ranks</text>
-<rect x="768" y="106" width="80" height="95" rx="6" class="rank"/>
-<text x="808" y="127" text-anchor="middle" class="soft" font-size="18">rank 0</text>
-<rect x="852" y="106" width="80" height="95" rx="6" class="rank"/>
-<text x="892" y="127" text-anchor="middle" class="soft" font-size="18">rank 2</text>
-<rect x="936" y="106" width="80" height="95" rx="6" class="rank"/>
-<text x="976" y="127" text-anchor="middle" class="soft" font-size="18">rank 1</text>
-<rect x="1020" y="106" width="80" height="95" rx="6" class="rank"/>
-<text x="1060" y="127" text-anchor="middle" class="soft" font-size="18">rank 3</text>
-<rect x="778" y="138" width="15" height="17" class="blue token"/>
-<rect x="793" y="138" width="15" height="17" class="blue token"/>
-<rect x="808" y="138" width="15" height="17" class="blue token"/>
-<rect x="823" y="138" width="15" height="17" class="blue token"/>
-<path d="M808 155L808 184" class="edge"/>
-<rect x="862" y="138" width="15" height="17" class="green token"/>
-<rect x="877" y="138" width="15" height="17" class="green token"/>
-<rect x="892" y="138" width="15" height="17" class="green token"/>
-<rect x="907" y="138" width="15" height="17" class="green token"/>
-<path d="M892 155L892 184" class="edge"/>
-<rect x="946" y="138" width="15" height="17" class="orange token"/>
-<rect x="961" y="138" width="15" height="17" class="orange token"/>
-<rect x="976" y="138" width="15" height="17" class="orange token"/>
-<rect x="991" y="138" width="15" height="17" class="orange token"/>
-<path d="M976 155L976 184" class="edge"/>
-<rect x="1030" y="138" width="15" height="17" class="violet token"/>
-<rect x="1045" y="138" width="15" height="17" class="violet token"/>
-<rect x="1060" y="138" width="15" height="17" class="violet token"/>
-<rect x="1075" y="138" width="15" height="17" class="violet token"/>
-<path d="M1060 155L1060 184" class="edge"/>
-<path d="M808 184L808 216Q808 222 814 222L850 222" class="crossing"/>
-<path d="M892 184L892 216Q892 222 886 222L850 222" class="crossing"/>
-<path d="M976 184L976 216Q976 222 982 222L1018 222" class="crossing"/>
-<path d="M1060 184L1060 216Q1060 222 1054 222L1018 222" class="crossing"/>
-<circle cx="808" cy="184" r="5" class="node"/>
-<circle cx="892" cy="184" r="5" class="node"/>
-<circle cx="976" cy="184" r="5" class="node"/>
-<circle cx="1060" cy="184" r="5" class="node"/>
-<path d="M850 222L850 254Q850 260 856 260L934 260" class="crossing"/>
-<path d="M1018 222L1018 254Q1018 260 1012 260L934 260" class="crossing"/>
-<circle cx="850" cy="222" r="5" class="node"/>
-<circle cx="1018" cy="222" r="5" class="node"/>
-<path d="M934 260L934 292" class="crossing"/>
-<circle cx="934" cy="260" r="5" class="node"/>
-<text x="887" y="314" font-size="20">0.297855</text>
-<text x="961.2" y="314" class="orange tint" font-size="20">47</text>
+<text x="560" y="589" text-anchor="middle" class="title">0.29785547</text>
+<text x="934" y="30" text-anchor="middle" class="title">4 ranks</text>
+<rect x="768" y="104" width="80" height="95" rx="6" class="rank"/>
+<text x="808" y="125" text-anchor="middle" class="soft">rank 0</text>
+<rect x="852" y="104" width="80" height="95" rx="6" class="rank"/>
+<text x="892" y="125" text-anchor="middle" class="soft">rank 2</text>
+<rect x="936" y="104" width="80" height="95" rx="6" class="rank"/>
+<text x="976" y="125" text-anchor="middle" class="soft">rank 1</text>
+<rect x="1020" y="104" width="80" height="95" rx="6" class="rank"/>
+<text x="1060" y="125" text-anchor="middle" class="soft">rank 3</text>
+<rect x="778" y="136" width="15" height="17" class="blue"/>
+<rect x="793" y="136" width="15" height="17" class="blue"/>
+<rect x="808" y="136" width="15" height="17" class="blue"/>
+<rect x="823" y="136" width="15" height="17" class="blue"/>
+<path d="M808 153L808 182" class="inside"/>
+<rect x="862" y="136" width="15" height="17" class="green"/>
+<rect x="877" y="136" width="15" height="17" class="green"/>
+<rect x="892" y="136" width="15" height="17" class="green"/>
+<rect x="907" y="136" width="15" height="17" class="green"/>
+<path d="M892 153L892 182" class="inside"/>
+<rect x="946" y="136" width="15" height="17" class="orange"/>
+<rect x="961" y="136" width="15" height="17" class="orange"/>
+<rect x="976" y="136" width="15" height="17" class="orange"/>
+<rect x="991" y="136" width="15" height="17" class="orange"/>
+<path d="M976 153L976 182" class="inside"/>
+<rect x="1030" y="136" width="15" height="17" class="violet"/>
+<rect x="1045" y="136" width="15" height="17" class="violet"/>
+<rect x="1060" y="136" width="15" height="17" class="violet"/>
+<rect x="1075" y="136" width="15" height="17" class="violet"/>
+<path d="M1060 153L1060 182" class="inside"/>
+<path d="M808 182L808 214Q808 220 814 220L850 220" class="between"/>
+<path d="M892 182L892 214Q892 220 886 220L850 220" class="between"/>
+<path d="M976 182L976 214Q976 220 982 220L1018 220" class="between"/>
+<path d="M1060 182L1060 214Q1060 220 1054 220L1018 220" class="between"/>
+<circle cx="808" cy="182" r="5" class="node"/>
+<circle cx="892" cy="182" r="5" class="node"/>
+<circle cx="976" cy="182" r="5" class="node"/>
+<circle cx="1060" cy="182" r="5" class="node"/>
+<path d="M850 220L850 252Q850 258 856 258L934 258" class="between"/>
+<path d="M1018 220L1018 252Q1018 258 1012 258L934 258" class="between"/>
+<circle cx="850" cy="220" r="5" class="node"/>
+<circle cx="1018" cy="220" r="5" class="node"/>
+<path d="M934 258L934 290" class="between"/>
+<circle cx="934" cy="258" r="5" class="node"/>
+<text x="934" y="313" text-anchor="middle" class="title">0.297855<tspan class="varies">47</tspan></text>
 <rect x="768" y="380" width="80" height="95" rx="6" class="rank"/>
-<text x="808" y="401" text-anchor="middle" class="soft" font-size="18">rank 0</text>
+<text x="808" y="401" text-anchor="middle" class="soft">rank 0</text>
 <rect x="852" y="380" width="80" height="95" rx="6" class="rank"/>
-<text x="892" y="401" text-anchor="middle" class="soft" font-size="18">rank 2</text>
+<text x="892" y="401" text-anchor="middle" class="soft">rank 2</text>
 <rect x="936" y="380" width="80" height="95" rx="6" class="rank"/>
-<text x="976" y="401" text-anchor="middle" class="soft" font-size="18">rank 1</text>
+<text x="976" y="401" text-anchor="middle" class="soft">rank 1</text>
 <rect x="1020" y="380" width="80" height="95" rx="6" class="rank"/>
-<text x="1060" y="401" text-anchor="middle" class="soft" font-size="18">rank 3</text>
-<rect x="778" y="412" width="15" height="17" class="blue token"/>
-<rect x="793" y="412" width="15" height="17" class="blue token"/>
-<rect x="808" y="412" width="15" height="17" class="blue token"/>
-<rect x="823" y="412" width="15" height="17" class="blue token"/>
-<path d="M808 429L808 458" class="edge"/>
-<rect x="862" y="412" width="15" height="17" class="green token"/>
-<rect x="877" y="412" width="15" height="17" class="green token"/>
-<rect x="892" y="412" width="15" height="17" class="green token"/>
-<rect x="907" y="412" width="15" height="17" class="green token"/>
-<path d="M892 429L892 458" class="edge"/>
-<rect x="946" y="412" width="15" height="17" class="orange token"/>
-<rect x="961" y="412" width="15" height="17" class="orange token"/>
-<rect x="976" y="412" width="15" height="17" class="orange token"/>
-<rect x="991" y="412" width="15" height="17" class="orange token"/>
-<path d="M976 429L976 458" class="edge"/>
-<rect x="1030" y="412" width="15" height="17" class="violet token"/>
-<rect x="1045" y="412" width="15" height="17" class="violet token"/>
-<rect x="1060" y="412" width="15" height="17" class="violet token"/>
-<rect x="1075" y="412" width="15" height="17" class="violet token"/>
-<path d="M1060 429L1060 458" class="edge"/>
-<path d="M808 458L808 490Q808 496 814 496L850 496" class="crossing"/>
-<path d="M892 458L892 490Q892 496 886 496L850 496" class="crossing"/>
-<path d="M976 458L976 490Q976 496 982 496L1018 496" class="crossing"/>
-<path d="M1060 458L1060 490Q1060 496 1054 496L1018 496" class="crossing"/>
+<text x="1060" y="401" text-anchor="middle" class="soft">rank 3</text>
+<rect x="778" y="412" width="15" height="17" class="blue"/>
+<rect x="793" y="412" width="15" height="17" class="blue"/>
+<rect x="808" y="412" width="15" height="17" class="blue"/>
+<rect x="823" y="412" width="15" height="17" class="blue"/>
+<path d="M808 429L808 458" class="inside"/>
+<rect x="862" y="412" width="15" height="17" class="green"/>
+<rect x="877" y="412" width="15" height="17" class="green"/>
+<rect x="892" y="412" width="15" height="17" class="green"/>
+<rect x="907" y="412" width="15" height="17" class="green"/>
+<path d="M892 429L892 458" class="inside"/>
+<rect x="946" y="412" width="15" height="17" class="orange"/>
+<rect x="961" y="412" width="15" height="17" class="orange"/>
+<rect x="976" y="412" width="15" height="17" class="orange"/>
+<rect x="991" y="412" width="15" height="17" class="orange"/>
+<path d="M976 429L976 458" class="inside"/>
+<rect x="1030" y="412" width="15" height="17" class="violet"/>
+<rect x="1045" y="412" width="15" height="17" class="violet"/>
+<rect x="1060" y="412" width="15" height="17" class="violet"/>
+<rect x="1075" y="412" width="15" height="17" class="violet"/>
+<path d="M1060 429L1060 458" class="inside"/>
+<path d="M808 458L808 490Q808 496 814 496L850 496" class="between"/>
+<path d="M892 458L892 490Q892 496 886 496L850 496" class="between"/>
+<path d="M976 458L976 490Q976 496 982 496L1018 496" class="between"/>
+<path d="M1060 458L1060 490Q1060 496 1054 496L1018 496" class="between"/>
 <circle cx="808" cy="458" r="5" class="node"/>
 <circle cx="892" cy="458" r="5" class="node"/>
 <circle cx="976" cy="458" r="5" class="node"/>
 <circle cx="1060" cy="458" r="5" class="node"/>
-<path d="M850 496L850 528Q850 534 856 534L934 534" class="crossing"/>
-<path d="M1018 496L1018 528Q1018 534 1012 534L934 534" class="crossing"/>
+<path d="M850 496L850 528Q850 534 856 534L934 534" class="between"/>
+<path d="M1018 496L1018 528Q1018 534 1012 534L934 534" class="between"/>
 <circle cx="850" cy="496" r="5" class="node"/>
 <circle cx="1018" cy="496" r="5" class="node"/>
-<path d="M934 534L934 566" class="crossing"/>
+<path d="M934 534L934 566" class="between"/>
 <circle cx="934" cy="534" r="5" class="node"/>
-<text x="887" y="588" font-size="20">0.29785547</text>
-<text x="20" y="86">One partial result per rank, the usual practice</text>
-<path d="M20 54H1100" class="rule" style="stroke-width:1"/>
-<text x="20" y="360">SILKern: the same four strands, folded in half</text>
-<path d="M20 328H1100" class="rule" style="stroke-width:1"/>
+<text x="934" y="589" text-anchor="middle" class="title">0.29785547</text>
+<path d="M20 52L1100 52" class="rule"/>
+<text x="20" y="84" class="title">One partial result per rank, the usual practice</text>
+<path d="M20 328L1100 328" class="rule"/>
+<text x="20" y="360" class="title">SILKern: the same four strands, folded in half</text>
 </svg>

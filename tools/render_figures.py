@@ -1,450 +1,295 @@
-"""Regenerate the evidence-backed SVG charts from checked-in measurement records.
+"""Render SILKern's three figures, each for a wide page and for a phone.
 
-    python -m pip install -e ".[docs]"
+    python -m pip install -e ".[dev]"
     python tools/render_figures.py
 
-Every plotted value and every number in the accessible descriptions is read from
-``evidence/``; nothing here runs a benchmark. Charts share the typography of the
-explanatory diagrams and the layout of a model-release chart: a title, a gray
-subtitle that says which way is better, flat bars with a hairline outline, the
-measured SILKern arm in a saturated blue against grays, and values set just
-above their bars. Every latency scale starts at zero, and bar labels repeat the
-recorded medians to one decimal place.
+The numbers in ``fig-fold`` are computed here by the oracle. The other two figures plot
+records from ``evidence/``; this script measures nothing.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import random
 from pathlib import Path
 
-from figure_style import LABEL, NARROW, NOTE, ROOT, VALUE, WIDTH, Figure
+from figure_style import NARROW, ROOT, WIDE, Figure, measure
 
-APPLE_RECORD = Path("evidence/09-apple-mlx-consumer")
-CUDA_RECORD = Path("evidence/05-full-decode-canary")
-MLX, METAL = "mlx_compiled", "metal_compiled"
-LATENCY_TOP = 400  # one zero-based latency scale for every Apple row, µs
-LATENCY_TICKS = (0, 100, 200, 300, 400)
-ARMS = (
-    ("row_stable", "rowwise"),
-    ("pinned_atomic", "atomic"),
-    ("hierarchical_stable", "hierarchical"),
+from silkern import attend_reference, combine_reference, localize_reference
+from silkern.float32 import single
+
+EVIDENCE = Path(os.environ.get("SILKERN_EVIDENCE_DIR") or ROOT / "evidence")
+
+
+def _record(name: str) -> dict:
+    return json.loads((EVIDENCE / name).read_text())
+
+
+# The method: one reduction on 1, 2 and 4 ranks --------------------------------------------
+
+HUES = ("blue", "orange", "green", "violet")  # one per strand
+#: The strand of each of sixteen selected tokens, in the selector's order.
+SELECTION = (0, 2, 1, 3, 3, 0, 1, 2, 2, 1, 0, 3, 1, 3, 2, 0)
+#: Strands from left to right. Neighbours meet first, and strand v first meets v + 2.
+ORDER = (0, 2, 1, 3)
+DEGREES = (1, 2, 4)
+CELL, STRAND, GAP = 15, 60, 24  # a token, a strand of four, the space between strands
+TREE = 4 * STRAND + 3 * GAP
+TREE_CSS = (
+    ".rank{fill:var(--ground);stroke:var(--frame);stroke-width:1.1}"
+    ".inside{fill:none;stroke:var(--edge);stroke-width:1.6}"
+    ".between{fill:none;stroke:var(--flow);stroke-width:3.4}"
+    ".node{fill:var(--edge)}.varies{fill:var(--orange)}"
+    + "".join(f".{hue}{{fill:var(--{hue}-w);stroke:var(--{hue});stroke-width:1.1}}" for hue in HUES)
 )
-CONTRASTS = (
-    ("row_stable", 32768, "32K", "rowwise"),
-    ("hierarchical_stable", 32768, "32K", "hierarchical"),
-    ("row_stable", 65536, "64K", "rowwise"),
-    ("hierarchical_stable", 65536, "64K", "hierarchical"),
-)
-RATIO_AXIS = (0.995, 1.020)
-RATIO_TICKS = (1.0, 1.01, 1.02)  # labeled; minor gridlines fall halfway between
-RATIO_MINOR = (0.995, 1.005, 1.015)
 
 
-def _converter_bars(s: Figure, segments, x0, base, scale, *, width, pitch) -> None:
-    """The 32K converter segment: rowwise highlighted, the hierarchical kernel in pale blue
-    as SILKern's other arm, atomic reservation in gray; each value set above its bar and
-    each bar named twice, by kernel and by whose kernel it is."""
-    owners = {"row_stable": "SILKern", "pinned_atomic": "baseline",
-              "hierarchical_stable": "SILKern"}
-    fills = {"row_stable": "g-hi", "pinned_atomic": "g-mid", "hierarchical_stable": "g-soft"}
-    for k, (arm, label) in enumerate(ARMS):
-        value = segments["contexts"]["32768"][f"converter.{arm}"]["pooled_median_us"]
-        x = x0 + pitch * k
-        _bar(s, x, base, width, value * scale, fills[arm])
-        s.text(x + width / 2, base - value * scale - 9, f"{value:.1f}", size=NOTE,
-               anchor="middle")
-        s.text(x + width / 2, base + 26, label, size=VALUE, anchor="middle")
-        s.text(x + width / 2, base + 50, owners[arm], size=NOTE, anchor="middle", cls="mute")
+def tree(s: Figure, x: float, y: float, degree: int, strands: bool, *, scale: float = 1.0,
+         named: bool = True) -> tuple[float, float]:
+    """Draw one reduction below ``(x, y)`` and return the point where its result leaves.
+
+    Ranks are boxes, tokens are cells colored by strand, and partial results are dots. A
+    rank's box encloses every node the rank can compute alone.
+    """
+    head = 32 if named else 14
+    levels = [y + scale * (head + 46 + 38 * i) for i in range(3)]
+    centers = [x + scale * (STRAND / 2 + i * (STRAND + GAP)) for i in range(4)]
+    share = 4 // degree  # strands per rank
+    inner = share.bit_length() - 1 if strands else 0  # levels a rank folds alone
+    for rank in range(degree):
+        left = centers[rank * share] - scale * (STRAND / 2 + 10)
+        right = centers[rank * share + share - 1] + scale * (STRAND / 2 + 10)
+        s.rect(left, y, right - left, levels[inner] + scale * 17 - y, "rank", rx=scale * 6)
+        if named:
+            s.text((left + right) / 2, y + 21, f"rank {ORDER[rank * share]}", "soft", anchor="middle")
+    leaves = 4 if strands else degree
+    span, row = 4 // leaves, []
+    for leaf in range(leaves):
+        members = ORDER[leaf * span : (leaf + 1) * span]
+        tokens = [strand for strand in SELECTION if strand in members]
+        middle = sum(centers[leaf * span : (leaf + 1) * span]) / span
+        cell, top = scale * CELL, y + scale * head
+        for i, strand in enumerate(tokens):
+            s.rect(middle + (i - len(tokens) / 2) * cell, top, cell, cell + 2, HUES[strand])
+        s.line([(middle, top + cell + 2), (middle, levels[0])], "inside")
+        row.append(middle)
+    level = 0
+    while row:
+        merged = [(a + b) / 2 for a, b in zip(row[::2], row[1::2], strict=False)]
+        for i, child in enumerate(row if merged else ()):
+            s.line([(child, levels[level]), (child, levels[level + 1]), (merged[i // 2], levels[level + 1])],
+                   "inside" if level < inner else "between", radius=scale * 6)
+        if not merged:
+            end = (row[0], y + scale * (head + 154))
+            s.line([(row[0], levels[level]), end], "inside" if degree == 1 else "between")
+        for center in row:
+            s.circle(center, levels[level], scale * 5, "node")
+        row, level = merged, level + 1
+    return end
 
 
-def _estimate(contrast) -> str:
-    return f"{contrast['point']:.4f}  [{contrast['lo']:.4f}, {contrast['hi']:.4f}]"
+def outputs() -> dict[tuple[bool, int], str]:
+    """One output channel of a small random example, reduced both ways at every degree."""
+    rng = random.Random(0)
+    tokens = [strand + 4 * rng.randrange(8) for strand in SELECTION]
+
+    def draw() -> list[list[float]]:
+        return [[single(rng.gauss(0, 1.2)) for _ in range(32)]]
+
+    keys, values, query = [draw() for _ in range(32)], [draw() for _ in range(32)], [draw()]
+    result = {}
+    for strands in (False, True):
+        for degree in DEGREES:
+            partials = [
+                attend_reference(
+                    query, keys[rank::degree], values[rank::degree],
+                    *localize_reference(
+                        [0], [list(range(8))], [tokens], block_size=4, dcp_size=degree,
+                        dcp_rank=rank, strands=4 if strands else None))
+                for rank in range(degree)
+            ]
+            result[strands, degree] = f"{combine_reference(partials)[0][0][10]:.8f}"
+    assert len({result[False, d] for d in DEGREES}) == 3
+    assert len({result[True, d] for d in DEGREES}) == 1
+    return result
 
 
-def _contrast_style(arm: str, contrast, margin: float) -> tuple[str, bool]:
-    """Orange marks an interval beyond the margin; blue the rowwise arm; pale blue the
-    hierarchical arm."""
-    adverse = contrast["hi"] > margin
-    return ("orange" if adverse else "accent" if arm == "row_stable" else "soft"), adverse
+def _reduction(s: Figure, x: float, y: float, degree: int, strands: bool, output: str) -> None:
+    across, below = tree(s, x, y, degree, strands)
+    # The digits that change with the degree stand out.
+    label = output if strands else [(output[:-2], ""), (output[-2:], "varies")]
+    s.text(across, below + 23, label, "title", anchor="middle")
 
 
-def _interval(s: Figure, xr, contrast, y: float, hue: str) -> None:
-    """A confidence interval with end caps and an outlined estimate."""
-    s.readme = True
-    stroke = "wire" if hue == "soft" else f"{hue} trace"
-    s.line([(xr(contrast["lo"]), y), (xr(contrast["hi"]), y)], cls=stroke, collide=False)
-    for end in ("lo", "hi"):
-        s.line([(xr(contrast[end]), y - 6), (xr(contrast[end]), y + 6)], cls=stroke,
-               collide=False)
-    fill = {"accent": "g-hi", "soft": "g-soft", "orange": "orange tint"}[hue]
-    s.circle(xr(contrast["point"]), y, 6, f"g-bar {fill}")
+def _ranks(degree: int) -> str:
+    return "1 rank" if degree == 1 else f"{degree} ranks"
 
 
-def _margin_rule(s: Figure, x: float, y0: float, y1: float) -> None:
-    s.raw(f'<path d="M{x:.2f} {y0}V{y1}" class="axis" style="stroke-dasharray:4 3"/>')
-
-
-def _apple_rows(cells) -> list[tuple[int, int, float, float, float]]:
-    """(width, batch, compiled MLX, compiled Metal, speedup) rows, ordered by width then batch."""
-    rows = []
-    for cell in sorted(cells, key=lambda c: (c["geometry"]["width"], c["geometry"]["batch"])):
-        mlx, metal = cell["median_us"][MLX], cell["median_us"][METAL]
-        # The recorded ratio must be the ratio of the plotted medians.
-        assert abs(cell["compiled_ratio"] - mlx / metal) < 1e-9, cell["geometry"]
-        rows.append((cell["geometry"]["width"], cell["geometry"]["batch"], mlx, metal,
-                     cell["compiled_ratio"]))
-    return rows
-
-
-TITLE = 23  # a chart's title; every other size comes from the shared type scale
-
-
-def _titles(s: Figure, cx: float, y: float, title: str, subtitle: str, *, size=TITLE) -> None:
-    """A centred title over a gray subtitle that names the measure and its direction."""
-    s.readme = True
-    s.text(cx, y, title, size=size, anchor="middle")
-    s.text(cx, y + 28, subtitle, size=NOTE, anchor="middle", cls="mute")
-
-
-def _bar(s: Figure, x: float, base: float, w: float, h: float, fill: str, r: float = 4) -> None:
-    """A flat bar with a hairline outline and slightly rounded top corners."""
-    s.readme = True
-    r = min(r, w / 2, h)
-    s.path(
-        f"M{x:.2f} {base:.2f}V{base - h + r:.2f}Q{x:.2f} {base - h:.2f} {x + r:.2f} {base - h:.2f}"
-        f"H{x + w - r:.2f}Q{x + w:.2f} {base - h:.2f} {x + w:.2f} {base - h + r:.2f}"
-        f"V{base:.2f}Z",
-        f"g-bar {fill}",
-    )
-
-
-def _hbar(s: Figure, x: float, y: float, length: float, h: float, fill: str, r: float = 3):
-    """A horizontal flat bar from ``x``, its far corners slightly rounded."""
-    s.readme = True
-    r = min(r, h / 2, length)
-    s.path(
-        f"M{x:.2f} {y:.2f}H{x + length - r:.2f}Q{x + length:.2f} {y:.2f} {x + length:.2f} "
-        f"{y + r:.2f}V{y + h - r:.2f}Q{x + length:.2f} {y + h:.2f} {x + length - r:.2f} "
-        f"{y + h:.2f}H{x:.2f}Z",
-        f"g-bar {fill}",
-    )
-
-
-def _legend(s: Figure, cx: float, y: float, items, *, gap: float = 30) -> None:
-    """A centred row of swatches and names: (fill class, label) pairs."""
-    widths = [16 + 8 + s_measure(label) for _, label in items]
-    x = cx - (sum(widths) + gap * (len(items) - 1)) / 2
-    for (fill, label), w in zip(items, widths, strict=True):
-        s.rect(x, y - 13, 16, 16, f"g-bar {fill}", rx=3)
-        s.text(x + 24, y, label, size=NOTE, cls="soft")
-        x += w + gap
-
-
-def s_measure(label: str) -> float:
-    from figure_style import measure
-
-    return measure(label, NOTE)
-
-
-def _behind(s: Figure, mark: int, draw) -> None:
-    """Run ``draw`` and move what it drew to position ``mark``, beneath later marks."""
-    start = len(s.items)
-    draw()
-    drawn = s.items[start:]
-    del s.items[start:]
-    s.items[mark:mark] = drawn
-
-
-def _yaxis(s: Figure, x0: float, x1: float, base: float, scale: float, ticks, *, spans=None):
-    """Light horizontal gridlines at each tick, a dark baseline, and gray tick values at the
-    left. ``spans`` limits the gridlines to (left, right) pieces, so they break between
-    groups."""
-    for tick in ticks:
-        y = base - tick * scale
-        for left, right in spans or ((x0, x1),):
-            s.path(f"M{left:.2f} {y:.2f}H{right:.2f}", "grid" if tick else "axis")
-        s.text(x0 - 10, y + 6, f"{tick:g}", size=NOTE, anchor="end", cls="mute")
-
-
-def _session_ratios(record: Path, names, key) -> list[float]:
-    """Compiled MLX over compiled Metal, for every session and geometry."""
-    ratios = []
-    for name in names:
-        for cell in json.loads((record / name).read_text())["cells"]:
-            results = cell["results"]
-            ratios.append(results[MLX]["median_us"] / results[METAL]["median_us"])
-    return ratios
-
-
-def _session_note(record: Path, data, consumer) -> str:
-    localization = _session_ratios(record, data["sessions"], MLX)
-    attention = _session_ratios(record, consumer["sessions"], MLX)
-    every = localization + attention
-    assert min(every) > 1, "a session where compiled Metal was not faster needs saying"
-    return (
-        f"Compiled Metal was faster in all {len(every)} session pairs; per-session ratios "
-        f"range from {min(localization):.2f} to {max(localization):.2f} for localization "
-        "because one of three sessions ran slower for both arms."
-    )
-
-
-def _apple_bars(s: Figure, groups, *, left, base, scale, bar, pitch, cluster, between,
-                labels, solo) -> float:
-    """Grouped bars on one zero-based latency scale: compiled Metal (blue) beside compiled
-    MLX (gray) for every geometry, each pair's speedup set above it. ``groups`` holds
-    (heading, rows, by_width) triples; ``by_width`` clusters rows that share a selection
-    width under one width label, and otherwise pairs sit ``solo`` apart, each under its
-    own. Returns the right edge of the last group."""
-    x = left
-    for k, (heading, rows, by_width) in enumerate(groups):
-        if k:
-            x += between
-        start, previous, centres = x, None, []
-        for width, batch, mlx, metal, ratio in rows:
-            if previous is not None:
-                if not by_width:
-                    x += solo
-                else:
-                    x += cluster if width != previous else pitch - 2 * bar - 3
-            _bar(s, x, base, bar, metal * scale, "g-hi")
-            _bar(s, x + bar + 3, base, bar, mlx * scale, "g-lo")
-            centre = x + bar + 1.5
-            top = base - max(mlx, metal) * scale
-            s.text(centre, top - 9, f"{ratio:.2f}×", size=NOTE, anchor="middle")
-            s.text(centre, base + 26, str(batch), size=VALUE, anchor="middle")
-            centres.append((width, centre))
-            previous = width
-            x += 2 * bar + 3
-        end = x
-        s.text((start + end) / 2, base - 400 * scale - 26, heading, size=LABEL, anchor="middle")
-        if by_width:
-            for width in sorted({w for w, _ in centres}):
-                xs = [c for w, c in centres if w == width]
-                s.text((xs[0] + xs[-1]) / 2, base + 54, f"width {width:,}", size=NOTE,
-                       anchor="middle", cls="soft")
-        else:
-            for width, centre in centres:
-                s.text(centre, base + 54, f"width {width:,}", size=NOTE, anchor="middle",
-                       cls="soft")
-        labels.append((start, end))
-    return x
-
-
-def render_apple() -> None:
-    record = ROOT / APPLE_RECORD
-    data = json.loads((record / "summary.json").read_text())
-    consumer = json.loads((record / "consumer-summary.json").read_text())
-    session = json.loads((record / data["sessions"][0]).read_text())
-    device = session["metadata"]["device"]["device_name"]
-    mlx_version = session["metadata"]["versions"]["mlx"]
-    localization, attention = _apple_rows(data["cells"]), _apple_rows(consumer["cells"])
-    ratios = [row[4] for row in localization]
-    groups = (("Localization", localization, True), ("Selected attention", attention, False))
-    title = f"{device} compiled localization and selected-attention latency"
+def render_fold() -> None:
+    output = outputs()
+    title = "The same tree on one, two and four ranks"
     description = (
-        f"Grouped bar chart of median latency per synchronized call on {device} with MLX "
-        f"{mlx_version}, on one zero-based 0 to {LATENCY_TOP} microsecond scale. For each "
-        "geometry a blue bar gives the compiled custom Metal kernel and a gray bar compiled "
-        "compositional MLX, and the ratio of the two is set above the pair. The left group is "
-        f"localization at selection widths "
-        f"{', '.join(f'{w:,}' for w in sorted({r[0] for r in localization}))} and batch sizes "
-        f"{', '.join(map(str, sorted({r[1] for r in localization})))}; Metal is "
-        f"{min(ratios):.2f} to {max(ratios):.2f} times faster. The right group is complete "
-        "selected attention with two logical shards on one device, fixed caches and "
-        "64-dimensional keys and values: "
-        + "; ".join(f"batch {b} with width {w:,}, {r:.2f} times" for w, b, _, _, r in attention)
-        + ". Each ratio is compiled MLX latency divided by compiled Metal latency. Values are "
-        "medians of three process-session medians and include dispatch, allocation, execution "
-        "and synchronization; warmup and first-use compilation are excluded. "
-        f"{_session_note(record, data, consumer)} Source: "
-        f"{APPLE_RECORD.as_posix()}/summary.json, consumer-summary.json and the session records."
+        "Sixteen selected tokens reduced on 1, 2 and 4 ranks. Top row, the usual practice: each "
+        "rank reduces its tokens to one partial result, so the tree has one, two or four leaves "
+        f"and the output is {', '.join(output[False, d] for d in DEGREES)}. Bottom row, SILKern: "
+        "the tokens always form the same four strands and the same tree, only the rank boxes "
+        f"around it change, and the output is {output[True, 1]} every time."
+    )
+    rows = ((False, "One partial result per rank, the usual practice", "One partial result per rank"),
+            (True, "SILKern: the same four strands, folded in half", "SILKern: four strands, folded in half"))
+
+    s = Figure(WIDE, 596, title, description, TREE_CSS)
+    for column, degree in enumerate(DEGREES):
+        x = 30 + column * (WIDE - TREE - 60) / 2
+        s.text(x + TREE / 2, 30, _ranks(degree), "title", anchor="middle")
+        for row, (strands, *_) in enumerate(rows):
+            _reduction(s, x, 104 + row * 276, degree, strands, output[strands, degree])
+    for row, (_, heading, _) in enumerate(rows):
+        s.line([(20, 52 + row * 276), (WIDE - 20, 52 + row * 276)])
+        s.text(20, 84 + row * 276, heading, "title")
+    s.save("fig-fold.svg")
+
+    n = Figure(NARROW, 1660, title, description, TREE_CSS)
+    y = 30
+    for strands, _, heading in rows:
+        n.text(16, y, heading, "title")
+        for degree in DEGREES:
+            n.text(NARROW / 2, y + 36, _ranks(degree), anchor="middle")
+            _reduction(n, (NARROW - TREE) / 2, y + 50, degree, strands, output[strands, degree])
+            y += 260
+        y += 50
+    n.save("fig-fold-narrow.svg")
+
+
+# The results: generated text and time ------------------------------------------------------
+
+CHART_CSS = (
+    ".grid{fill:none;stroke:var(--grid);stroke-width:1}"
+    ".axis{fill:none;stroke:var(--frame);stroke-width:1.2}"
+    ".ours{fill:none;stroke:var(--ours);stroke-width:4.4}"
+    + "".join(f".r{n}{{fill:none;stroke:var(--gray-{i});stroke-width:2.4;stroke-linejoin:round}}"
+              for i, n in enumerate((2, 4, 8), 1))
+    + ".bar{fill:var(--ours)}"
+)
+
+
+def _heading(s: Figure, title: str, subtitle: str) -> None:
+    s.text(s.width / 2, 30, title, "title", anchor="middle")
+    s.text(s.width / 2, 57, subtitle, "soft", anchor="middle")
+
+
+def render_text() -> None:
+    record = _record("decode-qwen3-1.7b.json")
+    total, steps = record["requests"], record["steps"]
+    counts = {name: arm["identical_after_step"] for name, arm in record["arms"].items()}
+    assert all(counts[f"strands/{ranks}"] == [total] * steps for ranks in (2, 4, 8))
+    ends = [counts[f"per-rank/{ranks}"][-1] for ranks in (2, 4, 8)]
+    title = "Generations still identical to one rank"
+    description = (
+        f"{total} greedy generations of {steps} tokens by Qwen3-1.7B with sparse attention, "
+        "compared token by token with the same model on one rank. With SILKern all "
+        f"{total} stay identical on 2, 4 and 8 ranks. With one partial result per rank the number "
+        f"falls steadily: after {steps} tokens {ends[0]}, {ends[1]} and {ends[2]} are still "
+        "identical on 2, 4 and 8 ranks."
     )
 
-    s = Figure(WIDTH, 520, title, description)
-    _titles(s, WIDTH / 2, 34, f"Median latency per call on {device}",
-            f"Compiled Metal kernel against compiled MLX {mlx_version}, µs  •  Lower is better")
-    _legend(s, WIDTH / 2, 104, (("g-hi", "compiled Metal kernel"), ("g-lo", "compiled MLX")))
-    base, scale = 420, 0.6
-    spans: list[tuple[float, float]] = []
-    mark = len(s.items)
-    right = _apple_bars(s, groups, left=118, base=base, scale=scale, bar=27, pitch=80,
-                        cluster=40, between=72, labels=spans, solo=54)
-    _behind(s, mark, lambda: _yaxis(
-        s, 96, right, base, scale, LATENCY_TICKS,
-        spans=[(spans[0][0] - 14, spans[0][1] + 14), (spans[1][0] - 14, spans[1][1] + 14)]))
-    s.text(84, base + 26, "batch", size=NOTE, anchor="end", cls="mute")
-    s.height = base + 72
-    s.save("fig-apple-performance.svg")
+    def draw(s: Figure, left: float, right: float, bottom: float, *, every: int, key: float,
+             gap: float, swatch: float) -> None:
+        top = 92
 
-    # Phone layout: one row per geometry, the two bars stacked and the speedup at the
-    # right, so nothing crowds at 340 pixels.
-    n = Figure(NARROW, 900, title, description)
-    _titles(n, NARROW / 2, 30, "Median latency per call", f"{device}, µs  •  Lower is better",
-            size=LABEL)
-    _legend(n, NARROW / 2, 92, (("g-hi", "Metal kernel"), ("g-lo", "compiled MLX")), gap=20)
-    x0, nscale, bar_h, pitch = 118, 0.6, 9, 31
-    y = 138
-    n.text(52, y, "width", size=NOTE, anchor="end", cls="mute")
-    n.text(106, y, "batch", size=NOTE, anchor="end", cls="mute")
-    n.text(408, y, "MLX / Metal", size=NOTE, anchor="end", cls="mute")
-    for heading, rows, _ in groups:
-        y += 40
-        n.text(14, y, heading, size=NOTE, cls="soft")
-        top, previous = y + 10, None
-        rows_mark = len(n.items)
-        for width, batch, mlx, metal, ratio in rows:
-            y += pitch + (10 if previous is not None and width != previous else 0)
-            if width != previous:
-                n.text(52, y, f"{width:,}", size=NOTE, anchor="end")
-            n.text(106, y, str(batch), size=NOTE, anchor="end")
-            n.text(408, y, f"{ratio:.2f}×", size=NOTE, anchor="end")
-            _hbar(n, x0, y - 19, metal * nscale, bar_h, "g-hi")
-            _hbar(n, x0, y - 19 + bar_h + 2, mlx * nscale, bar_h, "g-lo")
-            previous = width
-        bottom = y + 6
-        _behind(n, rows_mark, lambda top=top, bottom=bottom: [
-            n.path(f"M{x0 + tick * nscale:.2f} {top:.2f}V{bottom:.2f}", "grid")
-            for tick in (100, 200, 300, 400)
-        ])
-        n.path(f"M{x0} {top:.2f}V{y + 6:.2f}", "axis")
-    axis_y = y + 14
-    for tick in (0, 200, 400):
-        n.text(x0 + tick * nscale, axis_y + 18, f"{tick:g}", size=NOTE, anchor="middle",
-               cls="mute")
-    n.height = int(axis_y + 34)
-    n.save("fig-apple-performance-narrow.svg")
+        def at(token: float, count: float) -> tuple[float, float]:
+            return left + (right - left) * token / steps, bottom - (bottom - top) * count / total
+
+        for count in range(0, total + 1, total // 4):
+            _, y = at(0, count)
+            s.line([(left, y), (right, y)], "grid" if count else "axis")
+            s.text(left - 10, y + 6, count, "mute", anchor="end")
+        for token in range(0, steps + 1, every):
+            s.text(at(token, 0)[0], bottom + 25, token, "mute", anchor="middle")
+        s.text((left + right) / 2, bottom + 53, "generated tokens", anchor="middle")
+        for name, cls in (("per-rank/2", "r2"), ("per-rank/4", "r4"), ("per-rank/8", "r8"),
+                          ("strands/8", "ours")):
+            s.line([at(0, total)] + [at(i, n) for i, n in enumerate(counts[name], 1)], cls)
+        # The curves leave the upper right corner free, so their names go there.
+        band = (bottom - top) / 4
+        s.text(key, top + 27, "SILKern, on 2, 4 or 8 ranks")
+        s.text(key, top + band + 26, "One partial result per rank")
+        x = key
+        for ranks in (2, 4, 8):
+            y = top + band + 53
+            s.line([(x, y - 6), (x + swatch, y - 6)], f"r{ranks}")
+            x = s.text(x + swatch + 8, y, f"{ranks} ranks" if ranks == 8 or gap > 20 else ranks) + gap
+
+    s = Figure(WIDE, 460, title, description, CHART_CSS)
+    _heading(s, title, f"Qwen3-1.7B, {total} prompts, greedy decoding  •  Higher is better")
+    draw(s, 50, 1096, 392, every=64, key=740, gap=26, swatch=34)
+    s.save("fig-text.svg")
+
+    n = Figure(NARROW, 460, title, description, CHART_CSS)
+    _heading(n, title, f"Qwen3-1.7B, {total} prompts  •  Higher is better")
+    draw(n, 38, 400, 392, every=128, key=196, gap=16, swatch=24)
+    n.save("fig-text-narrow.svg")
 
 
-def render_cuda() -> None:
-    segments = json.loads((ROOT / CUDA_RECORD / "segments.json").read_text())
-    analysis = json.loads((ROOT / CUDA_RECORD / "analysis.json").read_text())
-    margin = analysis["tier1_margin"]
-    medians = {
-        arm: segments["contexts"]["32768"][f"converter.{arm}"]["pooled_median_us"]
-        for arm, _ in ARMS
-    }
-    contrasts = {
-        (arm, context): analysis["contrasts"][f"{arm}_over_atomic.c{context}"]
-        for arm, context, _, _ in CONTRASTS
-    }
-    first = next(iter(contrasts.values()))
-    confidence = f"{first['confidence']:.2%}"
-    adverse = [
-        f"{arm_label.capitalize()} at {ctx_label} is {contrasts[arm, context]['point']:.6f} "
-        "times atomic"
-        for arm, context, ctx_label, arm_label in CONTRASTS
-        if contrasts[arm, context]["hi"] > margin
+def render_cost() -> None:
+    panels = [
+        (f"{name}, against {framework}", [
+            (row, row["arms"]["gather_sdpa"]["us"] / row["arms"]["silkern"]["us"])
+            for row in _record(record)["layer"]])
+        for name, framework, record in (
+            ("Apple M5 Max", "MLX", "cost-apple-m5-max.json"),
+            ("NVIDIA T4", "PyTorch", "cost-nvidia-t4.json"))
     ]
-    description = (
-        "Left: at 32K context the 48-layer converter segment takes "
-        f"{medians['row_stable']:.3f} microseconds rowwise, {medians['pinned_atomic']:.3f} atomic "
-        f"and {medians['hierarchical_stable']:.3f} hierarchical; rowwise is "
-        f"{1 - medians['row_stable'] / medians['pinned_atomic']:.1%} lower than atomic. Bars start "
-        "at zero and labels round to one decimal place. Right: complete-step latency ratios "
-        f"against atomic with {confidence} intervals over {first['sessions']} sessions, on a "
-        f"{RATIO_AXIS[0]:.3f} to {RATIO_AXIS[1]:.3f} axis. The solid line marks equal latency and "
-        f"the dashed line the prespecified {margin:.2f} margin, with the region beyond it shaded; "
-        "the numeric column repeats each estimate and interval. "
-        + "; ".join(adverse)
-        + (", and its interval lies" if len(adverse) == 1 else ", and their intervals lie")
-        + " beyond the margin, a measured regression; the other contrasts meet the margin. "
-        "These are historical two-H100 reference-executor results, "
-        "not serving-runtime performance; no NVIDIA experiments were run for this update. "
-        f"Source: {CUDA_RECORD.as_posix()}/segments.json and analysis.json."
-    )
-    s = Figure(WIDTH, 380, "Archived CUDA converter latency and complete decode cost", description)
+    names = [
+        f"{row['batch']} × {row['width']}" + (", float32" if row["dtype"] == "float32" else "")
+        for row, _ in panels[0][1]
+    ]
+    title = "Speed of one selected-attention layer"
+    subtitle = "against gathering the keys and values first  •  Higher is better"
+    description = "Speedup of SILKern over gathering first. " + " ".join(
+        f"{heading}: " + ", ".join(
+            f"{name}, {speedup:.1f} times" for name, (_, speedup) in zip(names, rows, strict=True)) + "."
+        for heading, rows in panels)
+    longest = [max(speedup for _, speedup in rows) for _, rows in panels]
+    start = 34 + max(map(measure, names))  # where the bars begin, right of their names
 
-    # Converter segment at 32K --------------------------------------------------
-    _titles(s, 222, 32, "Converter segment, 32K context", "Pooled median, µs  •  Lower is better")
-    base, scale = 304, 0.84
-    mark = len(s.items)
-    _converter_bars(s, segments, 112, base, scale, width=58, pitch=96)
-    _behind(s, mark, lambda: _yaxis(s, 90, 362, base, scale, (0, 100, 200)))
+    def draw(s: Figure, left: float, y: float, rows: list, unit: float, *, named: bool = True) -> float:
+        bottom = y + 34 * len(rows)
+        s.line([(left + unit, y), (left + unit, bottom + 8)])
+        s.text(left + unit, bottom + 27, "same speed", "mute", anchor="middle")
+        for i, (name, (_, speedup)) in enumerate(zip(names, rows, strict=True)):
+            middle = y + 34 * (i + 0.5)
+            s.rect(left, middle - 10, speedup * unit, 20, "bar")
+            s.text(left + speedup * unit + 8, middle + 6, f"{speedup:.1f}×")
+            if named:
+                s.text(left - 14, middle + 6, name, anchor="end")
+        s.line([(left, y), (left, bottom)], "axis")
+        return bottom
 
-    # Complete-step ratios ----------------------------------------------------------
-    px, plength = 626, 272
-
-    def xr(value: float) -> float:
-        return px + plength * (value - RATIO_AXIS[0]) / (RATIO_AXIS[1] - RATIO_AXIS[0])
-
-    _titles(s, 776, 32, "Complete decode step relative to atomic",
-            f"Latency ratio, {confidence} interval over {first['sessions']} sessions  •  "
-            "Lower is better")
-    yt, yb = 104, 286
-    s.rect(xr(margin), yt, xr(RATIO_AXIS[1]) - xr(margin), yb - yt, "g-margin")
-    for tick in RATIO_MINOR + RATIO_TICKS:
-        s.path(f"M{xr(tick):.2f} {yt}V{yb}", "grid")
-    for tick in RATIO_TICKS:
-        s.text(xr(tick), yb + 24, f"{tick:.2f}", size=NOTE, anchor="middle", cls="mute")
-    s.path(f"M{px} {yb}H{px + plength}", "axis")
-    s.path(f"M{xr(1.0):.2f} {yt}V{yb}", "axis")
-    _margin_rule(s, xr(margin), yt, yb)
-    s.text(xr(margin) + 7, yt + 18, f"margin {margin:.2f}", size=NOTE, cls="orange tint")
-    s.text(px + plength + 20, yt + 18, f"ratio [{confidence} interval]", size=NOTE, cls="mute")
-    for k, (arm, context, ctx_label, arm_label) in enumerate(CONTRASTS):
-        contrast = contrasts[arm, context]
-        hue, beyond = _contrast_style(arm, contrast, margin)
-        y = yt + 52 + 38 * k
-        s.text(px - 14, y + 7, f"{ctx_label} {arm_label}", size=VALUE, anchor="end")
-        _interval(s, xr, contrast, y, hue)
-        s.text(px + plength + 20, y + 7, _estimate(contrast), size=NOTE,
-               cls="orange tint" if beyond else "soft")
-    s.height = 372
+    s = Figure(WIDE, 340, title, description, CHART_CSS)
+    _heading(s, title, subtitle)
+    s.text(start - 14, 102, "queries × tokens", "soft", anchor="end")
+    value, gap = 50, 34  # room for the value after the longest bar, and between the panels
+    unit = (WIDE - start - 2 * value - gap - 10) / sum(longest)  # one scale for both
+    left = start
+    for (heading, rows), most in zip(panels, longest, strict=True):
+        s.text(left, 102, heading)
+        draw(s, left, 120, rows, unit, named=left == start)
+        left += most * unit + value + gap
     s.save("fig-cost.svg")
-    render_cuda_narrow(segments, contrasts, margin, confidence, first, description)
 
-
-def render_cuda_narrow(segments, contrasts, margin, confidence, first, description: str) -> None:
-    """Phone layout: the bars over the ratios; each interval gets its own band under its
-    label and estimate."""
-    s = Figure(NARROW, 720, "Archived CUDA converter latency and complete decode cost", description)
-    _titles(s, NARROW / 2, 30, "Converter segment, 32K context",
-            "Pooled median, µs  •  Lower is better", size=LABEL)
-    base, scale = 276, 0.72
-    mark = len(s.items)
-    _converter_bars(s, segments, 96, base, scale, width=52, pitch=104)
-    _behind(s, mark, lambda: _yaxis(s, 74, 400, base, scale, (0, 100, 200)))
-
-    px, plength = 28, 364
-
-    def xr(value: float) -> float:
-        return px + plength * (value - RATIO_AXIS[0]) / (RATIO_AXIS[1] - RATIO_AXIS[0])
-
-    _titles(s, NARROW / 2, 384, "Complete step relative to atomic",
-            f"Latency ratio, {confidence} interval  •  Lower is better", size=LABEL)
-    # Each row owns a text line and a plot band, so no rule crosses a label.
-    top_row, pitch, band = 470, 58, 26
-    yb = top_row + pitch * len(CONTRASTS) + 4
-    s.text(px + plength, top_row - 28, f"ratio [{confidence} interval]", size=NOTE,
-           anchor="end", cls="mute")
-    s.text(xr(margin) + 6, top_row - 2, f"margin {margin:.2f}", size=NOTE, cls="orange tint")
-    for k, (arm, context, ctx_label, arm_label) in enumerate(CONTRASTS):
-        contrast = contrasts[arm, context]
-        hue, beyond = _contrast_style(arm, contrast, margin)
-        y = top_row + 24 + pitch * k
-        s.text(px, y, f"{ctx_label} {arm_label}", size=NOTE)
-        s.text(px + plength, y, _estimate(contrast), size=NOTE, anchor="end",
-               cls="orange tint" if beyond else "soft")
-        y0 = y + 8
-        s.rect(xr(margin), y0, xr(RATIO_AXIS[1]) - xr(margin), band, "g-margin")
-        for tick in (t for t in RATIO_MINOR + RATIO_TICKS if t not in (1.0, margin)):
-            s.path(f"M{xr(tick):.2f} {y0}v{band}", "grid")
-        s.path(f"M{xr(1.0):.2f} {y0}v{band}", "axis")
-        _margin_rule(s, xr(margin), y0, y0 + band)
-        _interval(s, xr, contrast, y0 + band / 2, hue)
-    s.path(f"M{px} {yb}H{px + plength}", "axis")
-    for tick in RATIO_MINOR + RATIO_TICKS:
-        s.path(f"M{xr(tick):.2f} {yb}v{5 if tick in RATIO_TICKS else 3}", "axis")
-    for tick in RATIO_TICKS:
-        s.text(xr(tick), yb + 24, f"{tick:.2f}", size=NOTE, anchor="middle", cls="mute")
-    s.height = int(yb + 40)
-    s.save("fig-cost-narrow.svg")
-
-
-def main() -> None:
-    render_apple()
-    render_cuda()
+    n = Figure(NARROW, 590, title, description, CHART_CSS)
+    n.text(NARROW / 2, 30, title, "title", anchor="middle")
+    n.text(NARROW / 2, 57, "against gathering first  •  Higher is better", "soft", anchor="middle")
+    y = 102
+    for heading, rows in panels:
+        n.text(16, y, heading)
+        y = draw(n, start, y + 16, rows, (NARROW - 10 - start - value) / max(longest)) + 74
+    n.save("fig-cost-narrow.svg")
 
 
 if __name__ == "__main__":
-    main()
+    render_fold()
+    render_text()
+    render_cost()
