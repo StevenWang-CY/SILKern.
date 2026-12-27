@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from pathlib import Path
 
 import mlx.core as mx
@@ -121,8 +122,8 @@ def attention(q, keys, values, tables, tokens, *, strands: int | None) -> mx.arr
 
 
 def decode(model: Qwen3, prefilled: list, *, ranks: int, strands: int | None, steps: int,
-           width: int) -> np.ndarray:
-    """Greedy tokens, ``(requests, steps)``."""
+           width: int) -> tuple[np.ndarray, float]:
+    """Greedy tokens, ``(requests, steps)``, and the seconds of the fastest step."""
     lengths = np.array([cache[0][0].shape[0] for cache, _ in prefilled])
     requests, capacity = len(prefilled), int(lengths.max()) + steps + 1
     split = SplitCache(requests, capacity, ranks)
@@ -142,8 +143,9 @@ def decode(model: Qwen3, prefilled: list, *, ranks: int, strands: int | None, st
     mx.eval(physical, logical)
 
     index, heads = mx.arange(requests), model.heads // groups
-    current, output = mx.array([token for _, token in prefilled]), []
+    current, output, seconds = mx.array([token for _, token in prefilled]), [], []
     for step in range(steps):
+        started = time.perf_counter()
         position = lengths + step
         now, where = mx.array(position), split.slot(np.arange(requests), position)
         x = model.weights["model.embed_tokens.weight"][current]
@@ -162,7 +164,8 @@ def decode(model: Qwen3, prefilled: list, *, ranks: int, strands: int | None, st
         output.append(current)
         current = model.next_token(x)
         mx.eval(current, physical, logical)
-    return np.array(mx.stack(output, axis=1))
+        seconds.append(time.perf_counter() - started)
+    return np.array(mx.stack(output, axis=1)), min(seconds)
 
 
 def main() -> None:
@@ -197,13 +200,15 @@ def main() -> None:
     texts: dict[tuple[str, int], np.ndarray] = {}
     for arm, strands in (("strands", 32), ("per-rank", None)):
         for ranks in options.ranks:
-            texts[arm, ranks] = np.concatenate([
+            tokens, seconds = zip(*(
                 decode(model, prefilled[i : i + options.batch], ranks=ranks, strands=strands,
                        steps=options.steps, width=options.width)
                 for i in range(0, options.requests, options.batch)
-            ])
+            ), strict=True)
+            texts[arm, ranks] = np.concatenate(tokens)
             same = np.cumprod(texts[arm, ranks] == texts[arm, options.ranks[0]], axis=1)
-            report["arms"][f"{arm}/{ranks}"] = {"identical_after_step": same.sum(axis=0).tolist()}
+            report["arms"][f"{arm}/{ranks}"] = {
+                "identical_after_step": same.sum(axis=0).tolist(), "fastest_step_s": min(seconds)}
             print(f"{arm:9s} {ranks} ranks: {int(same[:, -1].sum())}/{options.requests} generations "
                   f"identical to {options.ranks[0]} rank after {options.steps} tokens", flush=True)
     if options.output:

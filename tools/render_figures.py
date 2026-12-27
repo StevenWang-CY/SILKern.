@@ -137,15 +137,17 @@ def render_fold() -> None:
         s.text(20, 84 + row * 264, heading, "title")
     s.save("fig-fold.svg")
 
-    n = Figure(NARROW, 540, title, description, TREE_CSS)
+    n = Figure(NARROW, 564, title, description, TREE_CSS)
     scale = 0.55
-    for column, (strands, heading) in enumerate(((False, "Usual: per rank"), (True, "SILKern: per strand"))):
+    for column, (strands, *heading) in enumerate((
+            (False, "The usual practice", "one sum per rank"), (True, "SILKern", "one sum per strand"))):
         x = 18 + column * (NARROW - TREE * scale - 36)
-        n.text(x + TREE * scale / 2, 28, heading, "title", anchor="middle")
+        for line, cls in enumerate(("title", "soft")):
+            n.text(x + TREE * scale / 2, 28 + 24 * line, heading[line], cls, anchor="middle")
         for row, degree in enumerate(DEGREES):
-            _reduction(n, x, 76 + row * 160, degree, strands, output[strands, degree], scale)
+            _reduction(n, x, 100 + row * 160, degree, strands, output[strands, degree], scale)
     for row, degree in enumerate(DEGREES):
-        n.text(NARROW / 2, 65 + row * 160, _ranks(degree), "soft", anchor="middle")
+        n.text(NARROW / 2, 89 + row * 160, _ranks(degree), "soft", anchor="middle")
     n.save("fig-fold-narrow.svg")
 
 
@@ -184,7 +186,8 @@ def render_text() -> None:
         "identical on 2, 4 and 8 ranks."
     )
 
-    def draw(s: Figure, left: float, right: float, *, every: int, names: float, usual: str) -> None:
+    def draw(s: Figure, left: float, right: float, *, every: int, names: float, usual: str,
+             height: float) -> None:
         top, bottom = 92, 392
 
         def at(token: float, count: float) -> tuple[float, float]:
@@ -203,16 +206,16 @@ def render_text() -> None:
         # The curves leave the upper right corner free, so their names go there.
         s.text(names, top + 27, "SILKern, on 2, 4 or 8 ranks")
         for i, line in enumerate(usual.split("\n")):
-            s.text(names, top + 103 + 24 * i, line)
+            s.text(names, height + 24 * i, line)
 
     s = Figure(WIDE, 460, title, description, CHART_CSS)
     _heading(s, title, f"Qwen3-1.7B, {total} prompts, greedy decoding  •  Higher is better")
-    draw(s, 50, 1096, every=64, names=740, usual="One sum per rank, on 2, 4 or 8 ranks")
+    draw(s, 50, 1096, every=64, names=740, usual="One sum per rank, on 2, 4 or 8 ranks", height=298)
     s.save("fig-text.svg")
 
     n = Figure(NARROW, 460, title, description, CHART_CSS)
     _heading(n, title, f"Qwen3-1.7B, {total} prompts  •  Higher is better")
-    draw(n, 38, 400, every=128, names=196, usual="One sum per rank,\non 2, 4 or 8 ranks")
+    draw(n, 38, 400, every=128, names=196, usual="One sum per rank,\non 2, 4 or 8 ranks", height=195)
     n.save("fig-text-narrow.svg")
 
 
@@ -220,8 +223,7 @@ def render_cost() -> None:
     panels = [(f"{name}, against {framework}", layers(device)) for name, framework, device in (
         ("Apple M5 Max", "MLX", "apple-m5-max"), ("NVIDIA T4", "PyTorch", "nvidia-t4"))]
     title = "Speed of one sparse-attention layer"
-    subtitle = "SILKern against gathering the keys and values first"
-    description = subtitle + ". " + " ".join(
+    description = "SILKern against gathering the keys and values first. " + " ".join(
         f"{heading}: " + "; ".join(
             f"{model} with {_queries(n)}, {gathering / ours:.2g} times as fast"
             for model, n, gathering, ours in rows) + "."
@@ -254,6 +256,7 @@ def render_cost() -> None:
         return bottom
 
     longest = max(measure(model) for model, *_ in panels[0][1])
+    subtitle = "SILKern against gathering first  •  Logarithmic scale"
     s = Figure(WIDE, 414, title, description, CHART_CSS)
     _heading(s, title, subtitle)
     names = 16 + longest + 18

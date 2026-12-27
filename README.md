@@ -14,20 +14,22 @@ For Apple silicon and CUDA.
 
 </div>
 
-Decode context parallelism (DCP) splits a KV cache across ranks, usually one GPU each. Every rank
-computes its part of the attention sum, and the parts are added. Floating-point addition is not
-associative, so the output depends on the number of ranks, and greedy text soon diverges.
+Decode context parallelism (DCP) deals the tokens of a KV cache out to several ranks in turn,
+usually one GPU each. Every rank computes its part of the attention sum, and the parts are added.
+Floating-point addition is not associative, so the output depends on the number of ranks, and greedy
+text soon diverges.
 
-Sparse attention reads only the tokens that a selector chose. SILKern divides them into 32 strands
-that never span two ranks, sums each strand, and always adds the sums along the same tree. The
-number of ranks decides where a node of the tree is computed, and nothing else.
+Sparse attention reads only the tokens that a selector chose. SILKern puts token *t* in strand *t*
+mod 32. The number of ranks divides 32, so no strand spans two ranks. Each strand has a sum of its
+own, and the 32 sums are always added along the same tree. The number of ranks decides where a node
+of the tree is computed, and nothing else.
 
 <picture>
   <source media="(max-width: 767px)" srcset="assets/fig-fold-narrow.svg">
   <img src="assets/fig-fold.svg" width="100%" alt="Sixteen selected tokens added up on one, two and four ranks. With one sum per rank, the tree and the last digits of the output change with the number of ranks. With one sum per strand, both stay the same.">
 </picture>
 
-<p align="center"><em>Boxes are ranks, cells are tokens, the four colors are strands, dots are sums, and wide lines join ranks.</em></p>
+<p align="center"><em>Boxes are ranks, cells are tokens, colors are strands (four here, 32 in SILKern), dots are sums, and wide lines join ranks. Red digits change with the number of ranks.</em></p>
 
 ## Results
 
@@ -40,10 +42,10 @@ tokens. With SILKern none does.
   <img src="assets/fig-text.svg" width="100%" alt="Number of generations still identical to one rank, against generated tokens. SILKern stays at 64 of 64 on 2, 4 and 8 ranks. With one sum per rank the number falls steadily toward zero.">
 </picture>
 
-**It reads the cache in place.** In MLX or PyTorch, the selected keys and values are usually copied
-into a buffer first. Without the copy, a layer is faster for the attention shapes of three Qwen
-models. In DeepSeek-V3.2, the one model here that selects tokens this way itself, 128 heads share
-one small copy, and SILKern takes two to five times as long.
+**It reads the cache in place.** In MLX or PyTorch, the selected keys and values are usually
+gathered into a buffer first. Without that copy, a layer is faster for the attention shapes of three
+Qwen models. In DeepSeek-V3.2, the one model here that selects tokens this way itself, 128 heads
+share one small copy, and SILKern takes two to five times as long.
 
 <picture>
   <source media="(max-width: 767px)" srcset="assets/fig-cost-narrow.svg">
@@ -69,7 +71,7 @@ The same attention on one rank and on eight, here all on one Apple GPU:
 import mlx.core as mx
 from silkern import attend_mlx, combine_mlx, localize_mlx
 
-keys, values = mx.random.normal((2, 4096, 8, 128))  # tokens, groups, channels
+keys, values = mx.random.normal((2, 4096, 8, 128))  # tokens, key and value heads, channels
 queries = mx.random.normal((1, 16, 128))  # batch, heads, channels
 tokens = mx.argsort(mx.random.normal((1, 4096)))[:, :1024]  # what a selector chose
 
@@ -80,7 +82,7 @@ def attention(ranks):
         k, v = keys[rank::ranks], values[rank::ranks]  # the tokens this rank stores
         blocks = mx.arange(len(k) // 64)[None]  # where each block of 64 tokens lies in k and v
         slots, counts = localize_mlx(
-            mx.array([0]), blocks, tokens,  # row of `blocks` for each query, then its tokens
+            mx.array([0]), blocks, tokens,  # each query's row of `blocks`, the table, its tokens
             block_size=64, dcp_size=ranks, dcp_rank=rank, strands=32,
         )
         partials.append(attend_mlx(queries, k, v, slots, counts))

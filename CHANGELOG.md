@@ -29,8 +29,9 @@ SILKern now computes the attention, not only the addresses. Its output has the s
 
 ### Removed
 
-- The vLLM adapter. vLLM has localized rows in a stable order by itself since
-  [#50365](https://github.com/vllm-project/vllm/pull/50365).
+- The vLLM adapter. vLLM now localizes rows of all common widths in a stable order by itself
+  ([#50365](https://github.com/vllm-project/vllm/pull/50365),
+  [#57458](https://github.com/vllm-project/vllm/pull/57458)).
 - The evidence of 2.x, which describes kernels that are gone. It stays at
   [v2.2.0](https://github.com/StevenWang-CY/SILKern./tree/v2.2.0/evidence).
 

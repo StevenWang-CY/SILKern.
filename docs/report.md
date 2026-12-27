@@ -26,8 +26,8 @@ order on every call. A prefix sum fixes this, and vLLM now uses one for all comm
 **The grouping across ranks.** *D* ranks make *D* sums, so a different *D* groups the tokens
 differently. In vLLM's own test with dense attention, reruns on the same number of ranks agree to
 the bit, while log-probabilities on one and two ranks differ by 0.05 on average
-[[3]](#references). This matters whenever deployments of different size must agree, such as a
-sampler and a trainer.
+[[3]](#references). This matters whenever deployments of different size must agree, for example
+when one samples text and another recomputes its probabilities.
 
 ## Method
 
@@ -45,14 +45,14 @@ the same way [[4]](#references).
   <img src="../assets/fig-fold.svg" width="100%" alt="Sixteen selected tokens added up on one, two and four ranks. With one sum per rank, the tree and the last digits of the output change with the number of ranks. With one sum per strand, both stay the same.">
 </picture>
 
-<p align="center"><em>Boxes are ranks, cells are tokens, the four colors are strands, dots are sums, and wide lines join ranks.</em></p>
+<p align="center"><em>Boxes are ranks, cells are tokens, colors are strands (four here, 32 in SILKern), dots are sums, and wide lines join ranks. Red digits change with the number of ranks.</em></p>
 
 **Arithmetic.** The same tree gives the same bits only if every node computes the same function on
 every device. All arithmetic is float32 add, multiply, fused multiply-add and divide, rounded to
-nearest. No product feeds a separate addition, so a compiler has nothing to fuse. On CUDA a plain
-addition is written as a fused multiply-add by one, because LLVM's vectorizer, which Triton runs,
-can reorder plain ones. The exponential is a polynomial of fused multiply-adds, because library
-versions differ between devices. A [reference](../silkern/reference.py) in plain Python defines
+nearest. No product feeds a separate addition, so a compiler has nothing to fuse. On CUDA a chain of
+additions is written as fused multiply-adds by one, because LLVM's vectorizer, which Triton runs,
+can reorder plain ones. The exponential is a polynomial of fused multiply-adds, because math
+libraries differ between devices. A [reference](../silkern/reference.py) in plain Python defines
 every operation, and a backend is correct when it returns the same bits.
 
 **Communication.** A rank sends one value per channel and two more per head, as many as without
@@ -63,13 +63,12 @@ the wire would make the output depend on the number of ranks again.
 
 **Localize** maps each selected position to its slot in the rank's paged cache, or drops it, and
 groups the slots by strand. A prefix sum over the counts of each strand gives every slot its place.
-The strands are also what runs in parallel on one GPU: each is a SIMD group on Metal and a program
-on CUDA.
 
 **Attend** reads keys and values where they are. Gathering first moves them three times: read from
-the cache, written to a buffer, read again. A strand is summed eight tokens at a time against a
-running maximum, so one pass over it is enough. Heads that share keys and values share the reads
-too, two at a time on Metal and up to eight on CUDA. More would not fit in registers.
+the cache, written to a buffer, read again. The strands are summed in parallel, each by a SIMD group
+on Metal and a program on CUDA. It takes eight tokens at a time and scales them against a running
+maximum, so one pass is enough. Heads that share keys and values share the reads too, two at a time
+on Metal and up to eight on CUDA. More would not fit in registers.
 
 **Combine** folds what the ranks sent and divides by the weight.
 
@@ -78,13 +77,14 @@ too, two at a time on Metal and up to eight on CUDA. More would not fit in regis
 **Identical bits.** The [conformance suite](../silkern/verify.py) covers ten geometries, with 1
 to 16384 selected tokens, three data types and up to 32 ranks, each with block tables of its own.
 Every slot that holds no token is NaN, so a wrong address cannot pass. An Apple M5 Max and an
-NVIDIA T4 return the reference's bits in every case. [Separate processes](guide.md#several-ranks)
-that gather their partial results through a collective also agree to the bit.
+NVIDIA T4 return the reference's bits in every case. On Apple silicon, [separate
+processes](guide.md#several-ranks) that gather their partial results through a collective also agree
+to the bit.
 
-**Generated text.** Qwen3-1.7B answers 64 problems from MATH-500 greedily, each layer attending to
-the 128 tokens with the largest attention logits. The runs share everything outside attention, so
-the way it is summed is their only difference. With one sum per rank, nine of ten generations
-change within 384 tokens. With SILKern none does.
+**Generated text.** Qwen3-1.7B answers 64 problems from MATH-500 greedily. After a dense pass over
+the problem, each layer attends only to the 128 tokens with the largest attention logits. The runs
+share everything outside attention, so the way it is summed is their only difference. With one sum
+per rank, nine of ten generations change within 384 tokens. With SILKern none does.
 
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-text-narrow.svg">
@@ -92,7 +92,7 @@ change within 384 tokens. With SILKern none does.
 </picture>
 
 **Speed.** The alternative to reading in place is to gather the selected keys and values into a
-buffer and call the attention of MLX or PyTorch. The figure compares the two for one layer, from
+buffer and attend to them there with MLX or PyTorch. The figure compares the two for one layer, from
 the selected positions to the output. Every query selects 2048 of the 32768 tokens in its cache;
 hiding the others behind a mask instead takes longer than gathering.
 
@@ -111,30 +111,30 @@ Microseconds per layer, gathering first → SILKern:
 
 | Model | Queries | Apple M5 Max | NVIDIA T4 |
 |---|---:|---:|---:|
-| Qwen3-1.7B | 1 | 73 → 53 | 167 → 63 |
-| Qwen3-1.7B | 8 | 712 → 186 | 870 → 337 |
-| Qwen3-8B | 1 | 78 → 56 | 178 → 65 |
-| Qwen3-8B | 8 | 711 → 188 | 874 → 368 |
-| Qwen2.5-7B | 1 | 62 → 45 | 140 → 51 |
-| Qwen2.5-7B | 8 | 382 → 132 | 475 → 241 |
-| DeepSeek-V3.2 | 1 | 84 → 192 | 113 → 334 |
-| DeepSeek-V3.2 | 8 | 382 → 1330 | 715 → 3041 |
+| Qwen3-1.7B | 1 | 69 → 47 | 168 → 63 |
+| Qwen3-1.7B | 8 | 756 → 186 | 865 → 336 |
+| Qwen3-8B | 1 | 76 → 54 | 179 → 65 |
+| Qwen3-8B | 8 | 753 → 200 | 868 → 370 |
+| Qwen2.5-7B | 1 | 51 → 44 | 138 → 52 |
+| Qwen2.5-7B | 8 | 401 → 153 | 479 → 242 |
+| DeepSeek-V3.2 | 1 | 81 → 180 | 86 → 324 |
+| DeepSeek-V3.2 | 8 | 368 → 1494 | 578 → 2996 |
 
-The caches are in float16, and all of a cache is on one rank. The times are the fastest of many
-evaluations, and gathering is the faster of two versions. On Apple silicon they are what one more
+The caches are in float16, each on one rank. The times are the fastest of many evaluations, and for
+gathering the faster of the two versions in the records. On Apple silicon they are what one more
 layer adds to a chain, because a single synchronized call mostly measures the round trip to the GPU.
 On CUDA they are one replay of a captured graph.
 
 ## Related work
 
-For dense attention, identical bits on any number of ranks are known: UniMatch adds 64-bit
+For dense attention, others already get identical bits on any number of ranks: Unimatch adds 64-bit
 integers [[5]](#references), CertiSum merges exact sums of MXFP4 products [[6]](#references), and
 fleet-invariant-ops fixes the KV pages and their order [[7]](#references). For sparse attention,
 Megatron-LM gathers all keys and values on every rank [[8]](#references). As of December 2026 we
 know of no other kernels that do this for top-k sparse attention over a KV cache that stays split.
 Thinking Machines traces most nondeterminism in LLM serving to kernels whose result depends on the
 batch [[9]](#references); SILKern's does not. SamePath gets equal bits from NVIDIA and AMD GPUs by
-fixing the arithmetic in the same way [[10]](#references).
+fixing every operation and its order [[10]](#references).
 
 ## Limits
 
@@ -143,8 +143,8 @@ fixing the arithmetic in the same way [[10]](#references).
 - Only attention is covered. The selection, the projections and the sampler must not depend on the
   number of ranks either.
 - The kernels compute the forward pass and no gradients.
-- Apple GPUs flush subnormal numbers. Equal bits between them and other devices need nonzero inputs
-  of at least 2<sup>-20</sup> in magnitude.
+- Apple GPUs flush subnormal numbers. Equal bits between them and other devices need inputs that are
+  zero or at least 2<sup>-20</sup> in magnitude.
 - In every measurement the ranks shared one GPU. The time of a collective between GPUs is not
   included.
 - On recent NVIDIA GPUs, vLLM attends with [FlashMLA](https://github.com/deepseek-ai/FlashMLA) and
@@ -156,10 +156,10 @@ fixing the arithmetic in the same way [[10]](#references).
 ## References
 
 1. DeepSeek-AI. DeepSeek-V3.2: Pushing the Frontier of Open Large Language Models. [arXiv:2512.02556](https://arxiv.org/abs/2512.02556), 2025.
-2. vLLM. Pull request [#50365](https://github.com/vllm-project/vllm/pull/50365), 2026.
-3. vLLM. Pull request [#77428](https://github.com/vllm-project/vllm/pull/77428), 2026. The test uses dense attention.
+2. vLLM. Pull requests [#50365](https://github.com/vllm-project/vllm/pull/50365) and [#57458](https://github.com/vllm-project/vllm/pull/57458), 2026.
+3. vLLM. Pull request [#77428](https://github.com/vllm-project/vllm/pull/77428), 2026.
 4. Zhang et al. Deterministic Inference across Tensor Parallel Sizes That Eliminates Training-Inference Mismatch. [ICML 2026](https://proceedings.mlr.press/v306/zhang26ag.html).
-5. Zhu et al. Different Parallelism, Same Bits: Bitwise-Consistent LLM Reinforcement Learning with UniMatch. [arXiv:2611.37869](https://arxiv.org/abs/2611.37869), 2026.
+5. Zhu et al. Different Parallelism, Same Bits: Bitwise-Consistent LLM Reinforcement Learning with Unimatch. [arXiv:2611.37869](https://arxiv.org/abs/2611.37869), 2026.
 6. Rhyner et al. CertiSum: Bitwise-Identical MXFP4 Training Across Platforms and Parallelism Layouts. [arXiv:2611.21584](https://arxiv.org/abs/2611.21584), 2026.
 7. Herbert. [fleet-invariant-ops](https://github.com/pherber3/fleet-invariant-ops), 2026.
 8. Megatron-LM. Pull request [#10172](https://github.com/NVIDIA/Megatron-LM/pull/10172), 2026.

@@ -33,10 +33,11 @@ rank, when the request is outside the table, or when the block is beyond the tab
 entry is negative. Dropping is never an error, and the counts show it. Nothing checks an entry
 against the size of the cache: one past its end leads attention to read out of bounds.
 
-`slots` has the shape of `tokens`: survivors first, then `-1`. Without `strands` they keep
-the selector's order, and `counts` is `(batch,)`. With `strands` they form
-`strands // dcp_size` consecutive segments, ordered by `period % segments`, each in the
-selector's order, and `counts` is `(batch, segments)`. Repeated positions stay repeated.
+`slots` has the shape of `tokens`: survivors first, then `-1`. Without `strands` they keep the
+selector's order, and `counts` is `(batch,)`. With `strands`, position `t` belongs to strand
+`(t // dcp_interleave) % strands`. A rank stores `segments = strands // dcp_size` of them and puts
+one after the other: `t` is in segment `period % segments`, each segment keeps the selector's order,
+and `counts` is `(batch, segments)`. Repeated positions stay repeated.
 
 ## Attend
 
@@ -50,17 +51,17 @@ Each head reduces each strand on its own, over the segment's slots in order:
 1. **Logits.** The query is multiplied by `scale`, by default `key_dim ** -0.5`. The channels are
    cut into 32 equal runs; each run is summed with fma from left to right; the 32 sums fold in half.
 2. **Chunks of eight tokens.** `peak` becomes the largest logit so far. The running values are
-   multiplied by `rescale = exp(old peak - peak)`, then every token adds `fma(w, v, values)` with
-   `w = exp(logit - peak)`. The eight weights are added from left to right, and
-   `weight = fma(weight, rescale, their sum)`.
+   multiplied by `rescale = exp(old peak - peak)`. Then each token in turn, with value `v` and
+   `w = exp(logit - peak)`, sets `values = fma(w, v, values)`. The eight weights are added from left
+   to right, and `weight = fma(weight, rescale, their sum)`.
 
-The result is a `Partial`: weighted `values`, their `weight`, and the `peak` they are
-relative to.
+The result is a `Partial`: weighted `values`, their `weight`, and the `peak` they are relative to.
+Its first axis counts parts: one for each strand, or fewer if the backend has already folded some.
 
 ## Fold and combine
 
 **Folding in half** joins item `i` with item `i + n/2` for every `i < n/2`, and repeats until
-one item is left. Lane sums, strands, and ranks all fold this way.
+one item is left. The 32 sums of a logit, the strands and the ranks all fold this way.
 
 Two partials join by scaling the one with the smaller peak onto the other:
 `fma(low, exp(low.peak - high.peak), high)` for the values and the weight.
@@ -93,8 +94,9 @@ the output has the same bits
 **Conditions.** The selection must be the same, in the same order, on any number of ranks; if a
 selector orders it differently, sort each row first. Queries, keys and values must be finite; a NaN
 in a selected token still reaches the output. Slots must fit int32. Equality between Apple and other
-devices also needs nonzero queries, keys and values of at least 2<sup>-20</sup> in magnitude, about 1e-6: from
-there no result can be subnormal. In a float16 cache, smaller keys and values are harmless too.
+devices also needs every query, key and value to be zero or at least 2<sup>-20</sup> in magnitude,
+about 1e-6: then no result can be subnormal. In a float16 cache, smaller keys and values are
+harmless too.
 
 **Not covered.** Another value of `strands` or `dcp_interleave` is another reduction with
 other bits, and so is another library's attention kernel. The rest of the model is the
