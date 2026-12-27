@@ -19,6 +19,7 @@ guarded buffers. A failing cell is reported with its geometry, never raised.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import platform
@@ -36,7 +37,7 @@ CHECKS = ("localize", "attention", "degrees", "folded", "batch", "repeat")
 
 @dataclass(frozen=True, slots=True)
 class Cell:
-    """One geometry to check. The degrees are the powers of two up to 8 that divide ``strands``."""
+    """One geometry to check, at every degree of parallelism that its strands allow."""
 
     width: int
     block_size: int = 16
@@ -51,7 +52,7 @@ class Cell:
 
     @property
     def degrees(self) -> tuple[int, ...]:
-        return tuple(d for d in (1, 2, 4, 8) if self.strands % d == 0)
+        return tuple(2**i for i in range(self.strands.bit_length()))
 
 
 #: Widths straddle a chunk (8), a SIMD group (32), one column per thread (256), one
@@ -157,8 +158,8 @@ class Fixture:
     def __init__(self, cell: Cell, seed: int) -> None:
         self.cell, self.seed, self.rng = cell, seed, random.Random(seed)
         # Whole blocks at every degree, and enough tokens that selections spread over many.
-        periods = max(1, math.ceil(min(cell.width, 1024) / (8 * cell.block_size)))
-        self.length = 8 * cell.block_size * periods
+        span = cell.strands * cell.block_size
+        self.length = span * math.ceil(min(cell.width, 1024) / span)
         self.req_ids = [self.rng.randrange(self.REQUESTS) for _ in range(cell.batch)]
         self.tokens = [self._selection() for _ in range(cell.batch)]
         if cell.batch > 1:  # The last row routes nowhere: no survivors, all zeros.
@@ -416,8 +417,12 @@ class CUDABackend(Backend):
         launch()
         steady = before == torch.cuda.memory_allocated() == torch.cuda.max_memory_allocated()
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph):
-            launch()
+        gc.disable()  # Collecting a loaded Triton kernel would invalidate the capture.
+        try:
+            with torch.cuda.graph(graph):
+                launch()
+        finally:
+            gc.enable()
         replayed = True
         for turn in (0, 1, 0):
             for tensor, values in zip(bound, staged[turn], strict=True):

@@ -94,6 +94,21 @@ def test_a_dominant_logit_silences_the_rest_without_nan(attending) -> None:
     assert _same(attending.tolist(output), [[values[17][0]]])
 
 
+@pytest.mark.parametrize("where", ["key", "value"])
+def test_nan_in_a_selected_token_reaches_the_output(attending, where) -> None:
+    """A cache slot that was never written must not vanish from the result."""
+    size, dim = 24, 32
+    good = [[[1.0] * dim] for _ in range(size)]
+    bad = [[[math.nan if t == 13 else 1.0] * dim] for t in range(size)]
+    keys, values = (bad, good) if where == "key" else (good, bad)
+    slots, counts = attending.localize(
+        *(attending.array(x) for x in ([0], [[0, 1, 2]], [list(range(size))])),
+        block_size=8, dcp_size=1, dcp_rank=0, strands=8)
+    output = attending.combine([attending.attend(
+        *(attending.array(x, "float32") for x in ([good[0]], keys, values)), slots, counts)])
+    assert all(math.isnan(v) for v in attending.tolist(output)[0][0])
+
+
 def test_partials_must_form_a_tree() -> None:
     partial = Partial([[[[1.0] * 32]]], [[[1.0]]], [[[0.0]]])
     assert combine_reference([partial] * 2) == [[[1.0] * 32]]

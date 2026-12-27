@@ -143,7 +143,7 @@ def _strand(
     for start in range(0, len(slots), CHUNK):
         chunk = slots[start : start + CHUNK]
         logits = [_dot(query, keys[slot]) for slot in chunk]
-        top = max(peak, *logits)
+        top = max(peak, *(logit for logit in logits if logit == logit), -math.inf)
         weights = [exp(single(logit - top)) for logit in logits]
         rescale, peak = exp(single(peak - top)), top
         total = [single(v * rescale) for v in total]

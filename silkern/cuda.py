@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 #: Widest row one program localizes; wider rows, or an explicit ``tile_size``, use three launches.
 ROW_PROGRAM = 4096
 TILE_SIZES = (64, 128, 256, 512, 1024, 2048, 4096)
+#: Launch options of the float kernels. They leave nothing to fuse; this forbids it as well.
+_EXACT = {"num_warps": 4, "enable_fp_fusion": False}
 
 try:
     import triton
@@ -34,15 +36,15 @@ except Exception as exc:  # A broken installation can fail with any error type.
 if triton is not None:
 
     @triton.jit
-    def _map(tokens, table, request, column, inside, requests, blocks,
-             BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr, RANK: tl.constexpr,
-             INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
+    def _map(tokens, table, request, column, inside, requests, blocks, rank,
+             BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr, INTERLEAVE: tl.constexpr,
+             SEGMENTS: tl.constexpr):
         """Each column's slot, its segment, and whether this rank stores it."""
         token = tl.load(tokens + column, mask=inside, other=-1)
         period = token // INTERLEAVE // RANKS
         local = period * INTERLEAVE + token % INTERLEAVE
         block = local // BLOCK_SIZE
-        owned = (token >= 0) & (token // INTERLEAVE % RANKS == RANK) & (block < blocks)
+        owned = (token >= 0) & (token // INTERLEAVE % RANKS == rank) & (block < blocks)
         owned = owned & (request >= 0) & (request < requests)
         physical = tl.load(table + request.to(tl.int64) * blocks + block, mask=owned, other=-1)
         slot = physical * BLOCK_SIZE + local % BLOCK_SIZE
@@ -58,16 +60,16 @@ if triton is not None:
         return ((packed >> (16 * (index % 4)).to(tl.int64)) & 0xFFFF).to(tl.int32)
 
     @triton.jit
-    def _localize_rows(req_ids, table, tokens, slots, counts, width, requests, blocks,
+    def _localize_rows(req_ids, table, tokens, slots, counts, width, requests, blocks, rank,
                        COLUMNS: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
-                       RANK: tl.constexpr, INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
+                       INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
         """One program per row. Prefix sums over the row number the survivors of each segment."""
         row = tl.program_id(0).to(tl.int64)
         column = tl.arange(0, COLUMNS)
         inside = column < width
         slot, segment, valid = _map(
             tokens + row * width, table, tl.load(req_ids + row), column, inside, requests, blocks,
-            BLOCK_SIZE, RANKS, RANK, INTERLEAVE, SEGMENTS)
+            rank, BLOCK_SIZE, RANKS, INTERLEAVE, SEGMENTS)
         position = tl.zeros([COLUMNS], dtype=tl.int32)
         kept = tl.zeros([], dtype=tl.int64)
         lane = tl.arange(0, 4)
@@ -87,15 +89,15 @@ if triton is not None:
         tl.store(slots + row * width + column, -1, mask=inside & (column >= kept))
 
     @triton.jit
-    def _count_tiles(req_ids, table, tokens, offsets, width, requests, blocks, tiles,
+    def _count_tiles(req_ids, table, tokens, offsets, width, requests, blocks, rank, tiles,
                      TILE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
-                     RANK: tl.constexpr, INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
+                     INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
         """Survivors of each segment in each tile."""
         row, tile = tl.program_id(0).to(tl.int64), tl.program_id(1)
         column = tile * TILE + tl.arange(0, TILE)
         _, segment, valid = _map(
             tokens + row * width, table, tl.load(req_ids + row), column, column < width, requests,
-            blocks, BLOCK_SIZE, RANKS, RANK, INTERLEAVE, SEGMENTS)
+            blocks, rank, BLOCK_SIZE, RANKS, INTERLEAVE, SEGMENTS)
         entry = offsets + row * (SEGMENTS * tiles + 1) + tile
         lane = tl.arange(0, 4)
         for word in tl.static_range((SEGMENTS + 3) // 4):
@@ -118,15 +120,15 @@ if triton is not None:
                      tl.sum(tl.where(entry // tiles == s, count, 0), axis=0))
 
     @triton.jit
-    def _scatter_tiles(req_ids, table, tokens, slots, offsets, width, requests, blocks, tiles,
+    def _scatter_tiles(req_ids, table, tokens, slots, offsets, width, requests, blocks, rank, tiles,
                        TILE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
-                       RANK: tl.constexpr, INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
+                       INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
         """Every tile maps its columns again and writes its survivors where they belong."""
         row, tile = tl.program_id(0).to(tl.int64), tl.program_id(1)
         column = tile * TILE + tl.arange(0, TILE)
         slot, segment, valid = _map(
             tokens + row * width, table, tl.load(req_ids + row), column, column < width, requests,
-            blocks, BLOCK_SIZE, RANKS, RANK, INTERLEAVE, SEGMENTS)
+            blocks, rank, BLOCK_SIZE, RANKS, INTERLEAVE, SEGMENTS)
         entry = offsets + row * (SEGMENTS * tiles + 1)
         position = tl.load(entry + segment * tiles + tile, mask=valid, other=0)
         for word in tl.static_range((SEGMENTS + 3) // 4):
@@ -149,7 +151,8 @@ if triton is not None:
         p = tl.fma(p, r, 1.0)
         p = tl.fma(p, r, 1.0)
         bits = p.to(tl.int32, bitcast=True) + (n.to(tl.int32) << 23)
-        return tl.where(x > -64.0, bits.to(tl.float32, bitcast=True), 0.0)
+        weight = tl.where(x <= -64.0, 0.0, bits.to(tl.float32, bitcast=True))
+        return tl.where(x != x, x, weight)
 
     @triton.jit
     def _fold_lanes(x, HEADS: tl.constexpr, CHUNK: tl.constexpr):
@@ -162,15 +165,15 @@ if triton is not None:
 
     @triton.jit
     def _attend(queries, keys, values, slots, counts, out_values, out_weight, out_peak,
-                width, heads, groups, scale, KEY_DIM: tl.constexpr, VALUE_DIM: tl.constexpr,
-                CHANNELS: tl.constexpr, SEGMENTS: tl.constexpr, SHARED: tl.constexpr,
+                width, heads, groups, segments, scale, KEY_DIM: tl.constexpr,
+                VALUE_DIM: tl.constexpr, CHANNELS: tl.constexpr, SHARED: tl.constexpr,
                 CHUNK: tl.constexpr):
         """One program reduces one strand for ``SHARED`` heads that read the same cache rows."""
         row, segment = tl.program_id(0).to(tl.int64), tl.program_id(2)
         head = tl.program_id(1) * SHARED + tl.arange(0, SHARED)
         group = tl.program_id(1) * SHARED // (heads // groups)
-        index = tl.arange(0, SEGMENTS)
-        lengths = tl.load(counts + row * SEGMENTS + index)
+        index = tl.arange(0, 32)
+        lengths = tl.load(counts + row * segments + index, mask=index < segments, other=0)
         start = tl.sum(tl.where(index < segment, lengths, 0), axis=0)
         length = tl.sum(tl.where(index == segment, lengths, 0), axis=0)
         chosen = slots + row * width + start
@@ -197,7 +200,7 @@ if triton is not None:
             total = total * rescale[:, None]
             added = tl.zeros([SHARED], dtype=tl.float32)
             for t in tl.static_range(CHUNK):
-                w = tl.max(tl.where(member[None, :] == t, share, 0.0), axis=1)
+                w = tl.sum(tl.where(member[None, :] == t, share, 0.0), axis=1)  # One term.
                 at = tl.max(tl.where(member == t, slot, 0), axis=0)
                 used = base + t < length
                 v = tl.load(values + (at * groups + group) * VALUE_DIM + channel,
@@ -240,8 +243,8 @@ if triton is not None:
         total = tl.reshape(total, (CHANNELS,))
         weight, peak = tl.sum(weight, axis=0), tl.max(peak, axis=0)  # One element each.
         if NORMALIZE:
-            safe = tl.where(weight > 0.0, weight, 1.0)
-            total = tl.where(weight > 0.0, tl.fdiv(total, safe, ieee_rounding=True), 0.0)
+            safe = tl.where(weight == 0.0, 1.0, weight)
+            total = tl.where(weight == 0.0, 0.0, tl.fdiv(total, safe, ieee_rounding=True))
         else:
             tl.store(out_weight + item, weight)
             tl.store(out_peak + item, peak)
@@ -346,13 +349,13 @@ def localize_cuda(
         torch, out, tokens, inputs, slots=(batch, width),
         counts=(batch, segments) if strands is not None else (batch,))
     constants = dict(
-        BLOCK_SIZE=geometry.block_size, RANKS=geometry.dcp_size, RANK=geometry.dcp_rank,
+        BLOCK_SIZE=geometry.block_size, RANKS=geometry.dcp_size,
         INTERLEAVE=geometry.dcp_interleave, SEGMENTS=segments,
     )
     with torch.cuda.device(_same_device((*inputs, slots, counts))):
         if tile_size is None and width <= ROW_PROGRAM:
             _localize_rows[(batch,)](
-                req_ids, block_table, tokens, slots, counts, width, requests, blocks,
+                req_ids, block_table, tokens, slots, counts, width, requests, blocks, geometry.dcp_rank,
                 COLUMNS=triton.next_power_of_2(width), num_warps=8, **constants)
             return slots, counts
         tile = tile_size or 1024
@@ -363,12 +366,13 @@ def localize_cuda(
             workspace=shape)
         shared = dict(TILE=tile, num_warps=4, **constants)
         _count_tiles[(batch, tiles)](
-            req_ids, block_table, tokens, offsets, width, requests, blocks, tiles, **shared)
+            req_ids, block_table, tokens, offsets, width, requests, blocks, geometry.dcp_rank, tiles, **shared)
         _scan_tiles[(batch,)](
             offsets, counts, tiles, ENTRIES=triton.next_power_of_2(segments * tiles),
             SEGMENTS=segments, num_warps=4)
         _scatter_tiles[(batch, tiles)](
-            req_ids, block_table, tokens, slots, offsets, width, requests, blocks, tiles, **shared)
+            req_ids, block_table, tokens, slots, offsets, width, requests, blocks, geometry.dcp_rank, tiles,
+            **shared)
     return slots, counts
 
 
@@ -407,10 +411,10 @@ def attend_cuda(
     shared = next(n for n in (8, 4, 2, 1) if heads // groups % n == 0)
     with torch.cuda.device(_same_device((*inputs, *partial))):
         _attend[(batch, heads // shared, segments)](
-            *inputs, *partial, width, heads, groups,
+            *inputs, *partial, width, heads, groups, segments,
             float(key_dim**-0.5 if scale is None else scale),
             KEY_DIM=key_dim, VALUE_DIM=value_dim, CHANNELS=triton.next_power_of_2(value_dim),
-            SEGMENTS=segments, SHARED=shared, CHUNK=8, num_warps=4)
+            SHARED=shared, CHUNK=8, **_EXACT)
     return Partial(*partial)
 
 
@@ -442,7 +446,7 @@ def _fold(partials: Sequence[Partial], out: Sequence | None, *, normalize: bool)
     with torch.cuda.device(_same_device((*fields, *result))):
         _combine[(items,)](
             *fields, *targets, items, DIM=dim, CHANNELS=triton.next_power_of_2(dim),
-            LEAVES=leaves, LEVELS=leaves.bit_length() - 1, NORMALIZE=normalize, num_warps=4)
+            LEAVES=leaves, LEVELS=leaves.bit_length() - 1, NORMALIZE=normalize, **_EXACT)
     return result
 
 

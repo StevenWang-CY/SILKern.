@@ -49,7 +49,7 @@ def test_fma_is_correctly_rounded() -> None:
 
 def test_exp_is_within_one_ulp_and_exact_at_zero() -> None:
     assert exp(0.0) == exp(-0.0) == 1.0
-    assert exp(EXP_CUTOFF) == exp(-math.inf) == exp(math.nan) == 0.0
+    assert exp(EXP_CUTOFF) == exp(-math.inf) == 0.0 and math.isnan(exp(math.nan))
     rng = random.Random(2)
     for _ in range(20_000):
         x = single(rng.uniform(EXP_CUTOFF, 0.0) * rng.random() ** 3)

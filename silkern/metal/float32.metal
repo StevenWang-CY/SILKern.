@@ -3,9 +3,9 @@
 #pragma METAL fp math_mode(safe)
 #pragma METAL fp contract(off)
 
-// exp(x) for x <= 0; zero below exp(-64). exp(0) is exactly 1.
+// exp(x) for x <= 0; zero from exp(-64) down, exactly 1 at 0, and NaN for NaN.
 inline float weight_of(float x) {
-    if (!(x > -64.0f)) return 0.0f;
+    if (x <= -64.0f || isnan(x)) return isnan(x) ? x : 0.0f;
     const float n = fma(x, 1.44269504f, 12582912.0f) - 12582912.0f;  // nearest integer
     const float r = fma(n, -1.42860677e-6f, fma(n, -0.693145751953125f, x));
     float p = 0.0013814538f;

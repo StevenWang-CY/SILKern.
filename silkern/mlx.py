@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 
 #: Heads one threadgroup reduces together when they share keys and values.
 _MAX_SHARED = 8
+#: Threadgroup memory of an Apple GPU; the strands of one part meet there.
+_THREADGROUP_BYTES = 32768
 
 _SIGNATURES = {
     "localize": (["req_ids", "block_table", "tokens", "geometry"], ["slots", "counts"]),
@@ -144,24 +146,28 @@ def localize_mlx(
     """Slots of the selected tokens this rank stores, and how many there are.
 
     ``req_ids`` ``(batch,)``, ``block_table`` ``(requests, blocks)`` and ``tokens``
-    ``(batch, width)`` are int32 arrays. Returns int32 ``(slots, counts)`` exactly
-    as :func:`silkern.localize_reference` does: ``counts`` is ``(batch,)``, or
-    ``(batch, strands // dcp_size)`` when ``strands`` is given. A GPU stream runs
-    the Metal kernel; a CPU stream composes MLX operations.
+    ``(batch, width)`` are int32 arrays, or uint32 as ``mx.argsort`` returns them.
+    Returns int32 ``(slots, counts)`` exactly as :func:`silkern.localize_reference`
+    does: ``counts`` is ``(batch,)``, or ``(batch, strands // dcp_size)`` when
+    ``strands`` is given. A GPU stream runs the Metal kernel; a CPU stream composes
+    MLX operations.
     """
     mx = _load_mlx()
     geometry = Geometry.of(
         block_size=block_size, dcp_size=dcp_size, dcp_rank=dcp_rank,
         dcp_interleave=dcp_interleave, strands=strands,
     )
-    (batch,) = _array(mx, "req_ids", req_ids, 1, (mx.int32,))
-    _array(mx, "block_table", block_table, 2, (mx.int32,))
-    rows, width = _array(mx, "tokens", tokens, 2, (mx.int32,))
+    integers = (mx.int32, mx.uint32)
+    (batch,) = _array(mx, "req_ids", req_ids, 1, integers)
+    _array(mx, "block_table", block_table, 2, integers)
+    rows, width = _array(mx, "tokens", tokens, 2, integers)
     if rows != batch:
         raise SilkernError("req_ids must contain one request id per row")
     if width > MAX_ROW_WIDTH:
         raise SilkernError(f"row width exceeds {MAX_ROW_WIDTH}")
     target, metal = _stream(mx, stream)
+    req_ids, block_table, tokens = (
+        mx.view(x, mx.int32, stream=target) for x in (req_ids, block_table, tokens))
     if metal:
         slots, counts = _kernel("localize")(
             # The split is data, not code: no rank or degree compiles a kernel of its own.
@@ -208,13 +214,14 @@ def attend_mlx(
     many GPU cores share one head and never changes a result.
     """
     mx = _load_mlx()
+    target = _require_metal(mx, stream)
     floats = (mx.float32, mx.bfloat16, mx.float16)
     batch, heads, key_dim = _array(mx, "queries", queries, 3, floats)
     cache_size, groups, dim = _array(mx, "keys", keys, 3, floats)
     *same, value_dim = _array(mx, "values", values, 3, floats)
     rows, _ = _array(mx, "slots", slots, 2, (mx.int32,))
-    if counts.ndim == 1:
-        counts = counts[:, None]
+    if isinstance(counts, mx.array) and counts.ndim == 1:  # Localized without strands.
+        counts = mx.expand_dims(counts, 1, stream=target)
     lengths, segments = _array(mx, "counts", counts, 2, (mx.int32,))
     if dim != key_dim or [*same] != [cache_size, groups] or values.dtype != keys.dtype:
         raise SilkernError("keys and values must be one cache whose key_dim matches queries")
@@ -224,9 +231,12 @@ def attend_mlx(
         raise SilkernError(
             f"heads must be a multiple of groups, and key_dim and value_dim of {LANES}"
         )
-    parts = min(4, segments) if parts is None else parts
-    if not isinstance(parts, int) or parts < 1 or segments % parts or parts & (parts - 1):
-        raise SilkernError(f"parts must be a power of two that divides {segments}")
+    least = 1
+    while segments // least // 2 * (4 * value_dim + 8) > _THREADGROUP_BYTES:
+        least *= 2
+    parts = min(max(4, least), segments) if parts is None else parts
+    if not isinstance(parts, int) or not least <= parts <= segments or parts & (parts - 1):
+        raise SilkernError(f"parts must be a power of two from {least} to {segments}")
     shared = next(n for n in range(_MAX_SHARED, 0, -1) if heads // groups % n == 0)
     strands = segments // parts
     return Partial(*_kernel("attend")(
@@ -236,7 +246,7 @@ def attend_mlx(
                   ("MEETINGS", max(1, strands // 2))],
         grid=(32 * strands * parts, heads // shared, batch), threadgroup=(32 * strands, 1, 1),
         output_shapes=[(parts, batch, heads, value_dim), (parts, batch, heads), (parts, batch, heads)],
-        output_dtypes=[mx.float32] * 3, stream=_require_metal(mx, stream),
+        output_dtypes=[mx.float32] * 3, stream=target,
     ))
 
 
@@ -255,21 +265,21 @@ def _fold(partials: Sequence[Partial], *, normalize: bool, stream: StreamLike | 
         field[0] if len(field) == 1 else mx.stack(field, axis=1, stream=target)
         for field in zip(*partials, strict=True)
     ]
-    items = batch * heads
+    items, lead = batch * heads, () if normalize else (1,)
     return _kernel("combine")(
         inputs=[mx.reshape(fields[0], (leaves, items, dim), stream=target),
                 mx.reshape(fields[1], (leaves, items), stream=target),
                 mx.reshape(fields[2], (leaves, items), stream=target)],
         template=[("LEAVES", leaves), ("NORMALIZE", normalize)],
         grid=(dim, items, 1), threadgroup=(min(dim, 256), 1, 1),
-        output_shapes=[(batch, heads, dim), (batch, heads), (batch, heads)],
+        output_shapes=[(*lead, batch, heads, dim), (*lead, batch, heads), (*lead, batch, heads)],
         output_dtypes=[mx.float32] * 3, stream=target,
     )
 
 
 def fold_mlx(partial: Partial, *, stream: StreamLike | None = None) -> Partial:
     """Fold a rank's own parts into one, so that it sends a single partial result."""
-    return Partial(*(field[None] for field in _fold([partial], normalize=False, stream=stream)))
+    return Partial(*_fold([partial], normalize=False, stream=stream))
 
 
 def combine_mlx(partials: Sequence[Partial], *, stream: StreamLike | None = None) -> mx.array:

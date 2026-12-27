@@ -19,21 +19,28 @@ import torch
 import triton
 import triton.language as tl
 
-from silkern import Partial, attend_cuda, combine_cuda, localize_cuda, localize_reference
+from silkern import (
+    Partial,
+    __version__,
+    attend_cuda,
+    combine_cuda,
+    localize_cuda,
+    localize_reference,
+)
 from silkern.cuda import _map
 
 BLOCK_SIZE, TOKENS = 64, 8192
 
 
 @triton.jit
-def _reserve(req_ids, table, tokens, slots, counts, width, requests, blocks, TILE: tl.constexpr,
-             BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr, RANK: tl.constexpr):
+def _reserve(req_ids, table, tokens, slots, counts, width, requests, blocks, rank,
+             TILE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr):
     """The baseline: a tile reserves its output range with an atomic, in arrival order."""
     row, tile = tl.program_id(0).to(tl.int64), tl.program_id(1)
     column = tile * TILE + tl.arange(0, TILE)
     slot, _, valid = _map(
         tokens + row * width, table, tl.load(req_ids + row), column, column < width, requests,
-        blocks, BLOCK_SIZE, RANKS, RANK, 1, 1)
+        blocks, rank, BLOCK_SIZE, RANKS, 1, 1)
     here = valid.to(tl.int32)
     base = tl.atomic_add(counts + row, tl.sum(here, axis=0))
     tl.store(slots + row * width + base + tl.cumsum(here, axis=0) - here, slot, mask=valid)
@@ -45,8 +52,8 @@ def reserve(req_ids, table, tokens, slots, counts, ranks: int) -> None:
     counts.zero_()
     batch, width = tokens.shape
     _reserve[(batch, triton.cdiv(width, 128))](
-        req_ids, table, tokens, slots, counts, width, *table.shape, TILE=128,
-        BLOCK_SIZE=BLOCK_SIZE, RANKS=ranks, RANK=0, num_warps=4)
+        req_ids, table, tokens, slots, counts, width, *table.shape, 0, TILE=128,
+        BLOCK_SIZE=BLOCK_SIZE, RANKS=ranks, num_warps=4)
 
 
 def captured(launch: Callable[[], object]) -> torch.cuda.CUDAGraph:
@@ -74,7 +81,7 @@ def measure(arms: dict[str, Callable], *, blocks: int = 11, replays: int = 200) 
             torch.cuda.synchronize()
             if block:
                 samples[name].append(start.elapsed_time(end) * 1e3 / replays)
-    return {name: {"median_us": statistics.median(x), "min_us": min(x), "max_us": max(x)}
+    return {name: {"us": statistics.median(x), "min_us": min(x), "max_us": max(x)}
             for name, x in samples.items()}
 
 
@@ -142,8 +149,10 @@ def layer(batch: int, heads: int, groups: int, dim: int, width: int, dtype: torc
     shared = heads // groups
 
     def gathered():
+        """The fastest of four ways to gather that we tried. Every token is valid: no mask."""
         slots, _ = localize_cuda(req_ids, table, tokens, **geometry)
-        k, v = (x[slots.long()].transpose(1, 2) for x in (keys, values))  # batch groups width dim
+        k, v = (x.index_select(0, slots.flatten()).view(batch, width, groups, dim).transpose(1, 2)
+                for x in (keys, values))
         q = queries.to(dtype).view(batch, groups, shared, dim)
         return torch.nn.functional.scaled_dot_product_attention(q, k, v).reshape(batch, heads, dim)
 
@@ -160,8 +169,8 @@ def main() -> None:
     parser.add_argument("--output", type=Path)
     options = parser.parse_args()
     report = {
-        "device": torch.cuda.get_device_name(), "torch": torch.__version__,
-        "triton": triton.__version__,
+        "silkern": __version__, "device": torch.cuda.get_device_name(),
+        "torch": torch.__version__, "triton": triton.__version__,
         "localization": [localization(b, k) for b in (1, 32, 256) for k in (512, 2048)],
         "layer": [
             layer(b, 16, 8, 128, k, dtype)
@@ -172,7 +181,7 @@ def main() -> None:
     }
     for section in ("localization", "layer"):
         for row in report[section]:
-            timings = "  ".join(f"{k} {v['median_us']:.1f}" for k, v in row["arms"].items())
+            timings = "  ".join(f"{k} {v['us']:.1f}" for k, v in row["arms"].items())
             print(f"{section}: batch {row['batch']}, width {row['width']}"
                   f"{', ' + row['dtype'] if 'dtype' in row else ''}: {timings} us"
                   + (f"; atomic orders {row['atomic_orders_in_20_calls']}/20"

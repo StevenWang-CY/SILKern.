@@ -51,7 +51,9 @@ def fma(a: float, b: float, c: float) -> float:
 
 def exp(x: float) -> float:
     """exp(x) for ``x <= 0`` from fma and exact scaling only; exp(0) is exactly 1."""
-    if not x > EXP_CUTOFF:
+    if math.isnan(x):
+        return x
+    if x <= EXP_CUTOFF:
         return 0.0
     n = fma(x, LOG2_E, ROUND_TO_INTEGER) - ROUND_TO_INTEGER
     r = fma(n, -LN2_LOW, fma(n, -LN2_HIGH, x))

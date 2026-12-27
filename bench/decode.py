@@ -21,7 +21,7 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
-from silkern.mlx import attend_mlx, combine_mlx, localize_mlx
+from silkern import __version__, attend_mlx, combine_mlx, localize_mlx
 
 BLOCK_SIZE = 64
 
@@ -121,21 +121,8 @@ def attention(q, keys, values, tables, tokens, *, strands: int | None) -> mx.arr
     ])
 
 
-def gathered(q, keys, values, tables, tokens, *, strands: None) -> mx.array:
-    """One rank with MLX's own attention, which needs the selected keys and values copied out."""
-    slots, counts = localize_mlx(
-        mx.arange(len(q), dtype=mx.int32), tables[0], tokens, block_size=BLOCK_SIZE,
-        dcp_size=1, dcp_rank=0,
-    )
-    mask = mx.arange(tokens.shape[1])[None] < counts[:, None]
-    k, v = (mx.take(x, mx.maximum(slots, 0), axis=0).transpose(0, 2, 1, 3) for x in (keys, values))
-    return mx.fast.scaled_dot_product_attention(
-        q[:, :, None], k, v, scale=q.shape[-1] ** -0.5, mask=mask[:, None, None]
-    )[:, :, 0]
-
-
 def decode(model: Qwen3, prefilled: list, *, ranks: int, strands: int | None, steps: int,
-           width: int, attend=attention) -> tuple[np.ndarray, float]:
+           width: int) -> tuple[np.ndarray, float]:
     """Greedy tokens ``(requests, steps)`` and seconds per step after the first few."""
     lengths = np.array([cache[0][0].shape[0] for cache, _ in prefilled])
     requests, capacity = len(prefilled), int(lengths.max()) + steps + 1
@@ -171,8 +158,8 @@ def decode(model: Qwen3, prefilled: list, *, ranks: int, strands: int | None, st
             logits = q.reshape(requests, groups, heads, dim) @ logical[i].transpose(0, 2, 3, 1)
             score = mx.where(future, -mx.inf, logits.max(axis=(1, 2)))
             tokens = mx.argsort(-score, axis=1)[:, :width].astype(mx.int32)
-            tokens = mx.where(mx.take_along_axis(future, tokens, axis=1), -1, tokens)
-            y = attend(q, *physical[i], tables, tokens, strands=strands)
+            tokens = mx.where(mx.take_along_axis(future, tokens, axis=1), -1, tokens)  # Too few yet.
+            y = attention(q, *physical[i], tables, tokens, strands=strands)
             x = model.finish(x, y, f"model.layers.{i}")
         output.append(current)
         current = model.next_token(x)
@@ -204,8 +191,12 @@ def main() -> None:
         ).ids)
         for problem in problems[: options.requests]
     ]
-    report = {"model": options.model.name, "requests": options.requests, "steps": options.steps,
-              "width": options.width, "batch": options.batch, "arms": {}}
+    report = {
+        "silkern": __version__, "mlx": mx.__version__,
+        "device": mx.device_info(mx.gpu)["device_name"], "model": options.model.name,
+        "requests": options.requests, "steps": options.steps, "width": options.width,
+        "batch": options.batch, "arms": {},
+    }
     texts: dict[tuple[str, int], np.ndarray] = {}
     for arm, strands in (("strands", 32), ("per-rank", None)):
         for ranks in options.ranks:

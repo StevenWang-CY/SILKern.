@@ -15,7 +15,7 @@ for (uint middle = LEAVES / 2; middle > 0; middle /= 2) for (uint i = 0; i < mid
     weight[i] = merge(weight[i], weight[i + middle]);
     peak[i] = max(peak[i], peak[i + middle]);
 }
-out_values[item * channels + channel] = !NORMALIZE ? total[0] : weight[0] > 0.0f ? total[0] / weight[0] : 0.0f;
+out_values[item * channels + channel] = !NORMALIZE ? total[0] : weight[0] == 0.0f ? 0.0f : total[0] / weight[0];
 if (channel == 0) {
     out_weight[item] = weight[0];
     out_peak[item] = peak[0];

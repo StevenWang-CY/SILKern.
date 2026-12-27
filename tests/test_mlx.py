@@ -13,6 +13,7 @@ from silkern import (
     SilkernError,
     attend_mlx,
     combine_mlx,
+    fold_mlx,
     localize_mlx,
     localize_reference,
 )
@@ -45,24 +46,38 @@ def test_without_a_stream_the_default_device_is_used_and_kept(device) -> None:
         mx.set_default_device(before)
 
 
+def test_positions_may_be_uint32_as_argsort_returns_them(device) -> None:
+    arrays = [x.astype(mx.uint32) for x in _arrays(*EXAMPLE)]
+    slots, counts = localize_mlx(*arrays, **GEOMETRY, stream=device)
+    assert slots.dtype == mx.int32
+    assert (slots.tolist(), counts.tolist()) == localize_reference(*EXAMPLE, **GEOMETRY)
+
+
 def test_workers_keep_their_own_streams(device) -> None:
     """A stream belongs to one thread, so an operation on any other stream would fail or race."""
     stream = mx.new_thread_local_stream(device)
     ready = Barrier(3)
 
-    def work(index: int):
+    def work(index: int) -> None:
         table = [[index + 1, 9, 9, 9]]
         with mx.stream(stream):
             arrays = _arrays([0], table, EXAMPLE[2])
-            mx.eval(arrays)
+            query, cache = mx.ones((1, 2, 32)), mx.broadcast_to(mx.arange(640)[:, None, None], (640, 1, 32))
+            cache = cache.astype(mx.float32)
+            mx.eval(arrays, query, cache)
         ready.wait(timeout=20)
-        slots, counts = localize_mlx(*arrays, **GEOMETRY, strands=4, stream=stream)
-        mx.eval(slots, counts)
-        return (slots.tolist(), counts.tolist()) == localize_reference(
-            [0], table, EXAMPLE[2], **GEOMETRY, strands=4)
+        for strands in (4, None):
+            slots, counts = localize_mlx(*arrays, **GEOMETRY, strands=strands, stream=stream)
+            assert (slots.tolist(), counts.tolist()) == localize_reference(
+                [0], table, EXAMPLE[2], **GEOMETRY, strands=strands)
+            if device == mx.gpu:
+                partial = attend_mlx(query, cache, cache, slots, counts, scale=0.0, stream=stream)
+                output = combine_mlx([fold_mlx(partial, stream=stream)], stream=stream)
+                chosen = [slot for slot in slots.tolist()[0] if slot >= 0]
+                assert output.tolist()[0][0][0] == pytest.approx(sum(chosen) / len(chosen))
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        assert all(pool.map(work, range(3)))
+        list(pool.map(work, range(3)))
 
 
 @metal
@@ -106,6 +121,18 @@ def test_parts_change_where_strands_meet_and_nothing_else(parts) -> None:
         combine_mlx([attend_mlx(queries, keys, values, slots, counts, parts=p)])
         for p in (None, parts))
     assert mx.array_equal(default, other).item()
+
+
+@metal
+def test_wide_values_get_the_parts_they_need() -> None:
+    """The strands of one part meet in 32 KB of threadgroup memory."""
+    cache, rows = mx.ones((8, 1, 2048)), mx.array([[0, 1, 2]])
+    slots, counts = localize_mlx(mx.array([0]), mx.array([[0]]), rows, block_size=8,
+                                 dcp_size=1, dcp_rank=0, strands=32)
+    inputs = cache[:1], cache, cache, slots, counts
+    assert mx.array_equal(combine_mlx([attend_mlx(*inputs, scale=0.0)]), cache[:1]).item()
+    with pytest.raises(SilkernError, match="from 8 to 32"):
+        attend_mlx(*inputs, parts=4)
 
 
 @metal

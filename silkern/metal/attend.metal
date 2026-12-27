@@ -30,20 +30,20 @@ const uint member = lane / 4;  // the token of a chunk whose folded logit this l
 for (uint base = 0; base < length; base += 8) {
     // Past the end, repeat the last token and mask it below: eight loads leave back to back.
     const uint own = uint(slots[start + min(base + lane % 8, length - 1)]);
-    uint at[8];
-    for (uint t = 0; t < 8; ++t) at[t] = simd_shuffle(own, ushort(t)) * groups + group;
+    ulong at[8];  // first element of the token's row in units of one lane's run
+    for (uint t = 0; t < 8; ++t) at[t] = (ulong(simd_shuffle(own, ushort(t))) * groups + group) * 32 + lane;
 
     float sum[8][SHARED];
     for (uint t = 0; t < 8; ++t) {
         float key[KEYS];
-        load<KEYS>(keys + (at[t] * 32 + lane) * KEYS, key);
+        load<KEYS>(keys + at[t] * KEYS, key);
         for (uint h = 0; h < SHARED; ++h) sum[t][h] = 0.0f;
         for (uint c = 0; c < KEYS; ++c) {
             for (uint h = 0; h < SHARED; ++h) sum[t][h] = fma(query[h][c], key[c], sum[t][h]);
         }
     }
     // Fold the 32 lane sums in half. While several tokens are left, a pair of lanes also
-    // splits them, so all eight folds cost seven exchanges and not forty.
+    // splits them between itself, so eight folds cost nine exchanges and not forty.
     for (uint middle = 16, left = 4; middle > 0; middle /= 2, left /= 2) {
         const bool upper = lane & middle;
         for (uint t = 0; t < max(left, 1u); ++t) for (uint h = 0; h < SHARED; ++h) {
@@ -64,7 +64,7 @@ for (uint base = 0; base < length; base += 8) {
     }
     for (uint t = 0; t < 8 && base + t < length; ++t) {
         float value[VALUES];
-        load<VALUES>(values + (at[t] * 32 + lane) * VALUES, value);
+        load<VALUES>(values + at[t] * VALUES, value);
         for (uint h = 0; h < SHARED; ++h) {
             const float w = simd_shuffle(share[h], ushort(4 * t));
             added[h] += w;
