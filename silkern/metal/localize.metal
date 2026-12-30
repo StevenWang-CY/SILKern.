@@ -1,5 +1,5 @@
 // Body of one kernel; MLX writes its signature. One threadgroup localizes one row. Each of its
-// eight SIMD groups owns 32 * ITEMS consecutive columns, 32 at a time. Survivors move to
+// GROUPS SIMD groups owns 32 * ITEMS consecutive columns, 32 at a time. Survivors move to
 //   first[strand][SIMD group] + earlier survivors of that strand in the SIMD group,
 // which depends on column order alone. No slot is ever reserved by whoever comes first.
 #define BALLOT(x) uint(simd_vote::vote_t(simd_ballot(x)))  // one bit from every lane
@@ -44,28 +44,30 @@ for (uint i = 0; i < ITEMS; ++i) {
     place[i] = simd_shuffle(counter, ushort(segment[i] % 32)) + popcount(same & ((1u << lane) - 1));
     counter += popcount(mine);
 }
-threadgroup uint counted[8][32];
+threadgroup uint counted[GROUPS][32];
 counted[group][lane] = counter;
 threadgroup_barrier(mem_flags::mem_threadgroup);
 
-// Thread j now holds one count, of segment j / 8 in SIMD group j % 8. A prefix sum in
+// Thread j now holds one count, of segment j / GROUPS in SIMD group j % GROUPS. A prefix sum in
 // that order gives every (segment, SIMD group) pair its first destination.
-threadgroup uint first[SEGMENTS * 8 + 1], partial[8];
-const uint count = thread_id < SEGMENTS * 8 ? counted[thread_id % 8][thread_id / 8] : 0;
+threadgroup uint first[SEGMENTS * GROUPS + 1], partial[GROUPS];
+const uint cells = SEGMENTS * GROUPS;
+const uint count = thread_id < cells ? counted[thread_id % GROUPS][thread_id / GROUPS] : 0;
 uint prefix = simd_prefix_exclusive_sum(count);
 if (lane == 31) partial[group] = prefix + count;
 threadgroup_barrier(mem_flags::mem_threadgroup);
-for (uint g = 0; g < group; ++g) prefix += partial[g];
-if (thread_id < SEGMENTS * 8) first[thread_id] = prefix;
-if (thread_id == 255) first[SEGMENTS * 8] = prefix + count;
+prefix += simd_sum(lane < group ? partial[lane] : 0);
+if (thread_id < cells) first[thread_id] = prefix;
+if (thread_id == 32 * GROUPS - 1) first[cells] = prefix + count;
 threadgroup_barrier(mem_flags::mem_threadgroup);
 
 if (thread_id < SEGMENTS) {
-    counts[row * SEGMENTS + thread_id] = int(first[thread_id * 8 + 8] - first[thread_id * 8]);
+    const uint from = thread_id * GROUPS;
+    counts[row * SEGMENTS + thread_id] = int(first[from + GROUPS] - first[from]);
 }
-const uint kept = first[SEGMENTS * 8];
+const uint kept = first[cells];
 for (uint i = 0; i < ITEMS; ++i) {
-    if (segment[i] < SEGMENTS) slots[row * width + first[segment[i] * 8 + group] + place[i]] = slot[i];
-    const uint column = i * 256 + thread_id;
+    if (segment[i] < SEGMENTS) slots[row * width + first[segment[i] * GROUPS + group] + place[i]] = slot[i];
+    const uint column = i * 32 * GROUPS + thread_id;
     if (column >= kept && column < width) slots[row * width + column] = -1;
 }

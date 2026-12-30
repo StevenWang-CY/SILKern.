@@ -70,18 +70,18 @@ class Cell:
                     strands=self.strands, max_ranks=self.max_ranks)
 
 
-#: Widths straddle a chunk (8), a SIMD group (32), one column per thread (256), one
+#: Widths straddle a chunk (8), a SIMD group (32), one column per Metal thread (512), one
 #: launch on CUDA (4096), and the limit. 17 rows are too many to share between CUDA programs.
 #: In one cell four strands share every run of tokens. Between one and nine heads share keys
-#: and values, which have between 32 channels and as many as a latent cache.
+#: and values, which have between 32 and 576 channels.
 MATRIX = (
     Cell(width=1, strands=1),
     Cell(width=7, batch=17, heads=4, groups=2, value_dim=64),
-    Cell(width=33, block_size=8, interleave=4, strands=4, heads=8, key_dim=256, value_dim=160),
+    Cell(width=33, block_size=8, interleave=4, strands=4, heads=8, key_dim=192, value_dim=160),
     Cell(width=40, batch=1, heads=9, key_dim=576, value_dim=512, dtype="bfloat16"),
     Cell(width=255, block_size=32, interleave=32, strands=16, heads=3, dtype="bfloat16", max_ranks=4),
     Cell(width=257, block_size=64, interleave=2, heads=8, groups=2, dtype="float16"),
-    Cell(width=600, block_size=64, key_dim=128, value_dim=96, dtype="bfloat16"),
+    Cell(width=513, block_size=64, key_dim=128, value_dim=96, dtype="bfloat16"),
     Cell(width=2048, block_size=64, batch=2, key_dim=64, value_dim=64),
     Cell(width=4097, block_size=64, batch=1, heads=1),
     Cell(width=16384, block_size=64, batch=1, heads=1, strands=8),

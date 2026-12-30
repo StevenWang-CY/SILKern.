@@ -7,6 +7,7 @@ MLX's process-wide default device is never read twice or changed.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Sequence
 from functools import cache
 from importlib.resources import files
@@ -21,9 +22,10 @@ if TYPE_CHECKING:
 
     StreamLike = mx.Stream | mx.ThreadLocalStream | mx.Device | mx.DeviceType
 
-#: Heads one threadgroup reduces together when they share keys and values. The running
-#: values of more than two no longer fit in registers once heads are wide.
-_MAX_SHARED = 2
+#: One threadgroup reduces 1, 2 or 4 heads that share keys and values. Four of them are faster
+#: than two if a key serves at least 8 heads, and if a key and a value have no more channels
+#: together than this.
+_MAX_SHARED, _FOUR_FROM, _FOUR_FIT = 4, 8, 320
 #: The strands of one part share a threadgroup. Eight of them are 256 threads, which every
 #: Apple GPU accepts even for a large kernel, and they meet in its threadgroup memory.
 _MAX_MEETING = 8
@@ -61,6 +63,17 @@ def _kernel(name: str) -> Any:
         source=(source / f"{name}.metal").read_text(),
         header=(source / "float32.metal").read_text(),
     )
+
+
+@cache
+def _large_threadgroups() -> bool:
+    """Whether 512 threads can share a threadgroup of any kernel, as on the M3 and later GPUs.
+
+    On older ones, a kernel that needs many registers gets fewer threads.
+    """
+    mx = _load_mlx()
+    generation = re.search(r"_g(\d+)", mx.device_info(mx.gpu).get("architecture", ""))
+    return generation is not None and int(generation[1]) >= 15
 
 
 def _stream(mx: Any, stream: StreamLike | None) -> tuple[Any, bool]:
@@ -179,13 +192,17 @@ def localize_mlx(
     req_ids, block_table, tokens = (
         mx.view(x, mx.int32, stream=target) for x in (req_ids, block_table, tokens))
     if metal:
+        # The SIMD groups that share a row. A short one leaves half of sixteen idle.
+        groups = 16 if 256 < width <= 8192 and _large_threadgroups() else 8
+        threads = 32 * groups
         slots, counts = _kernel("localize")(
             # The rank is data, so all ranks share one kernel. Dividing by a constant is faster.
             inputs=[req_ids, block_table, tokens, mx.array(geometry.dcp_rank)],
-            template=[("ITEMS", math.ceil(width / 256)), ("SEGMENTS", geometry.segments),
-                      ("BLOCK_SIZE", geometry.block_size), ("RANKS", geometry.dcp_size),
-                      ("INTERLEAVE", geometry.dcp_interleave), ("SPLIT", geometry.split)],
-            grid=(256, batch, 1), threadgroup=(256, 1, 1),
+            template=[("ITEMS", math.ceil(width / threads)), ("GROUPS", groups),
+                      ("SEGMENTS", geometry.segments), ("BLOCK_SIZE", geometry.block_size),
+                      ("RANKS", geometry.dcp_size), ("INTERLEAVE", geometry.dcp_interleave),
+                      ("SPLIT", geometry.split)],
+            grid=(threads, batch, 1), threadgroup=(threads, 1, 1),
             output_shapes=[(batch, width), (batch, geometry.segments)],
             output_dtypes=[mx.int32, mx.int32], stream=target,
         )
@@ -239,17 +256,21 @@ def attend_mlx(
         raise SilkernError("slots and counts must have one row per query")
     check_attention(
         heads=heads, groups=groups, key_dim=key_dim, value_dim=value_dim, segments=segments)
-    message = 4 * value_dim + 8  # what one strand hands to another, in bytes
+    members = heads // groups
+    four = members >= _FOUR_FROM and key_dim + value_dim <= _FOUR_FIT
+    shared = min(_MAX_SHARED, 4 if four else 2)
+    message = 4 * value_dim + 8  # what one strand hands to another for one head, in bytes
     if message > _THREADGROUP_BYTES:
         raise SilkernError("value_dim must be at most 8160")
+    while shared > members or shared * message > _THREADGROUP_BYTES:
+        shared //= 2
     least = max(1, segments // _MAX_MEETING)
-    while segments // least // 2 * message > _THREADGROUP_BYTES:
+    while segments // least // 2 * shared * message > _THREADGROUP_BYTES:
         least *= 2
     parts = integer("parts", min(max(4, least), segments) if parts is None else parts)
     if not least <= parts <= segments or parts & (parts - 1):
         raise SilkernError(f"parts must be a power of two from {least} to {segments}")
-    shared = min(_MAX_SHARED, heads // groups)
-    blocks = groups * math.ceil(heads // groups / shared)
+    blocks = groups * math.ceil(members / shared)
     strands = segments // parts
     return Partial(*_kernel("attend")(
         inputs=[queries, keys, values, slots, counts,

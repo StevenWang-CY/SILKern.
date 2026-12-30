@@ -124,14 +124,15 @@ def test_a_large_batch_fits_the_dispatch_grid() -> None:
 
 @metal
 @pytest.mark.parametrize("change", [
-    dict(parts=8), dict(parts=16), dict(parts=32), dict(_MAX_SHARED=1), dict(_ADDRESSABLE=0),
+    dict(parts=8), dict(parts=16), dict(parts=32), dict(_MAX_SHARED=1), dict(_FOUR_FROM=4),
+    dict(_ADDRESSABLE=0),
 ], ids=str)
 def test_how_the_work_is_divided_changes_nothing_else(monkeypatch, change) -> None:
     """Where strands meet, which heads read together, and how wide an address is."""
     key = mx.random.key(3)
     queries, keys, values = (
         mx.random.normal(shape, key=k) for shape, k in zip(
-            ((2, 6, 64), (512, 2, 64), (512, 2, 96)), mx.random.split(key, 3), strict=True))
+            ((2, 10, 64), (512, 2, 64), (512, 2, 96)), mx.random.split(key, 3), strict=True))
     tokens = mx.random.randint(-5, 512, (2, 333), key=key)
     slots, counts = localize_mlx(mx.array([0, 0]), mx.arange(8)[None], tokens, block_size=64,
                                  dcp_size=1, dcp_rank=0, strands=32)
@@ -140,6 +141,21 @@ def test_how_the_work_is_divided_changes_nothing_else(monkeypatch, change) -> No
         monkeypatch.setattr(silkern.mlx, name, change[name])
     other = combine_mlx([attend_mlx(queries, keys, values, slots, counts, parts=change.get("parts"))])
     assert mx.array_equal(default, other).item()
+
+
+@metal
+@pytest.mark.parametrize("groups", [8, 16])
+def test_a_row_is_shared_by_eight_or_sixteen_simd_groups(monkeypatch, groups) -> None:
+    """Before the M3, registers can limit a kernel to fewer than the threads of sixteen."""
+    if groups == 16 and not silkern.mlx._large_threadgroups():
+        pytest.skip("this GPU gets eight")
+    monkeypatch.setattr(silkern.mlx, "_large_threadgroups", lambda: groups == 16)
+    table = mx.random.permutation(64, key=mx.random.key(5)).reshape(2, -1).astype(mx.int32)
+    tokens = mx.random.randint(-5, 2048, (2, 3000), key=mx.random.key(6))
+    geometry = dict(block_size=64, dcp_size=2, dcp_rank=1, strands=32)
+    slots, counts = localize_mlx(mx.array([1, 0]), table, tokens, **geometry, stream=mx.gpu)
+    assert (slots.tolist(), counts.tolist()) == localize_reference(
+        [1, 0], table.tolist(), tokens.tolist(), **geometry)
 
 
 @metal
