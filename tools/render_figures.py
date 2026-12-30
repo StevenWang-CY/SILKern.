@@ -486,7 +486,7 @@ CHART_CSS = (
     ".axis{fill:none;stroke:var(--frame);stroke-width:1.2}"
     ".ours{fill:none;stroke:var(--ours);stroke-width:4.4}"
     ".usual{fill:none;stroke:var(--usual);stroke-width:2.2;stroke-linejoin:round}"
-    ".faster{fill:var(--ours)}.slower{fill:var(--usual)}"
+    ".faster{fill:var(--ours)}"
 )
 
 
@@ -556,52 +556,43 @@ def render_cost() -> None:
             f"{model} with {_queries(n)}, {gathering / ours:.2g} times as fast"
             for model, n, gathering, ours in rows) + "."
         for heading, rows in panels)
-    doublings = [math.log2(gathering / ours) for _, rows in panels for *_, gathering, ours in rows]
-    slowest, fastest = min(doublings), max(doublings)
+    fastest = max(math.log2(gathering / ours) for _, rows in panels for *_, gathering, ours in rows)
     value, count = 50, measure("8 queries")  # room for a bar's value, and for a row's name
 
-    def draw(s: Figure, left: float, right: float, y: float, rows: list, names: float | None) -> float:
-        """Bars on a logarithmic scale that leave the line of equal speed on the side they belong."""
-        unit = (right - left - 2 * value) / (fastest - slowest)
-        equal = left + value - slowest * unit
-        bottom = y + 27 * len(rows) + 12 * (len(rows) // 2 - 1)
+    def draw(s: Figure, left: float, right: float, y: float, rows: list, names: float | None) -> None:
+        """Bars on a logarithmic scale that start at the line of equal speed."""
+        unit = (right - left - value) / fastest
         for i, (model, n, gathering, ours) in enumerate(rows):
             middle, speed = y + 27 * (i + 0.5) + 12 * (i // 2), gathering / ours
-            end = equal + math.log2(speed) * unit
-            if speed >= 1:
-                s.rect(equal, middle - 9, end - equal, 18, "faster")
-                s.text(end + 8, middle + 6, f"{speed:.1f}×")
-            else:
-                s.rect(end, middle - 9, equal - end, 18, "slower")
-                s.text(end - 8, middle + 6, f"{speed:.2f}×", anchor="end")
+            assert speed > 1, (model, n, speed)
+            s.rect(left, middle - 9, math.log2(speed) * unit, 18, "faster")
+            s.text(left + math.log2(speed) * unit + 8, middle + 6, f"{speed:.1f}×")
             if names is not None:
                 s.text(names + count, middle + 6, _queries(n), "soft", anchor="end")
                 if i % 2 == 0:
                     s.text(names - 18, middle + 6, model, anchor="end")
-        s.line([(equal, y - 4), (equal, bottom + 28)], "axis")
-        s.text(equal - 12, bottom + 25, "slower", "mute", anchor="end")
-        s.text(equal + 12, bottom + 25, "faster", "mute")
-        return bottom
+        s.line([(left, y - 4), (left, y + tall + 4)], "axis")
 
+    tall = 27 * len(panels[0][1]) + 12 * (len(panels[0][1]) // 2 - 1)  # one panel's bars
     longest = max(measure(model) for model, *_ in panels[0][1])
     subtitle = "SILKern against gathering first  •  Logarithmic scale"
-    s = Figure(WIDE, 414, title, description, CHART_CSS)
+    s = Figure(WIDE, 122 + tall + 24, title, description, CHART_CSS)
     _heading(s, title, subtitle)
     names = 16 + longest + 18
     start = names + count + 14
     half = (WIDE - 10 - start) / 2
     for i, (heading, rows) in enumerate(panels):
-        left = start + i * half
+        left = start + i * (half + 10)
         s.text(left + half / 2, 102, heading, anchor="middle")
-        draw(s, left, left + half, 122, rows, names if i == 0 else None)
+        draw(s, left, left + half - 10, 122, rows, names if i == 0 else None)
     s.save("fig-cost.svg")
 
-    n = Figure(NARROW, 758, title, description, CHART_CSS)
+    n = Figure(NARROW, 122 + 2 * tall + 60 + 20, title, description, CHART_CSS)
     _heading(n, title, subtitle)
-    y = 102
-    for heading, rows in panels:
+    for i, (heading, rows) in enumerate(panels):
+        y = 102 + i * (tall + 60)
         n.text(NARROW / 2, y, heading, anchor="middle")
-        y = draw(n, start - 6, NARROW - 4, y + 20, rows, names - 6) + 72
+        draw(n, start - 6, NARROW - 4, y + 20, rows, names - 6)
     n.save("fig-cost-narrow.svg")
 
 

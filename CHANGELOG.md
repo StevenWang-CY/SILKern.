@@ -1,5 +1,36 @@
 # Changelog
 
+## 3.2.0 — 2026-12-30
+
+For the six attention shapes in the report, a layer takes 6 to 39 % less time than with 3.1.0 on an
+M5 Max. All results keep their bits.
+
+### Added
+
+- `shared=` for `attend_mlx` and `attend_cuda`: how many heads that read the same keys are reduced
+  together. The default follows from the size of the launch. A small one leaves part of the GPU idle,
+  and fewer heads together then finish sooner.
+- The verifier checks every number of heads that a program can reduce together, not only the default, and
+  has two more geometries, with eight heads on keys of 128 and of 256 channels.
+
+### Changed
+
+- The name is now short for *split-invariant LLM kernels*. It used to stand for sparse-index
+  localization kernels, which is only the first of today's three steps.
+- `attend_mlx` folds the lane sums of all its logits at once: when two lanes meet, each of them goes on
+  with half of the logits. It reduces four heads together where at least eight share a key, unless a key
+  and its value have more than 512 channels. Only heads of 512 channels got slower, by about a tenth
+  with eight queries.
+- `attend_mlx` loads long keys eight at a time before it uses the first, and `attend_cuda` loads long
+  values before it computes the logits.
+- `attend_cuda` takes twelve heads that share a key in three programs. It used to take two, which
+  computed the last head five times.
+- `localize_mlx` divides a row of 257 to 8192 tokens among 16 SIMD groups on the GPUs of the M3 and
+  later. It used to be 8, and still is elsewhere.
+- The cost benchmarks and the [report](docs/report.md) cover six models, three of which select tokens
+  themselves. SILKern is compared with the copy that MLX LM makes. The records also have the faster call
+  that 3.1.0 compared with, which passes heads that share a key as the queries of one head.
+
 ## 3.1.0 — 2026-12-30
 
 On one rank and for up to 8 queries, localizing 2048 tokens into 32 strands takes a third less time

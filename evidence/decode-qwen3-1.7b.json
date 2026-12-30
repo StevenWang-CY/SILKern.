@@ -1,5 +1,5 @@
 {
- "silkern": "3.0.0",
+ "silkern": "3.2.0",
  "mlx": "0.33.0",
  "device": "Apple M5 Max",
  "model": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
@@ -395,7 +395,7 @@
     64,
     64
    ],
-   "fastest_step_s": 0.027542333002202213
+   "fastest_step_s": 0.030836209014523774
   },
   "strands/2": {
    "identical_after_step": [
@@ -784,7 +784,7 @@
     64,
     64
    ],
-   "fastest_step_s": 0.029866374999983236
+   "fastest_step_s": 0.030878541991114616
   },
   "strands/4": {
    "identical_after_step": [
@@ -1173,7 +1173,7 @@
     64,
     64
    ],
-   "fastest_step_s": 0.03263020799931837
+   "fastest_step_s": 0.03278733399929479
   },
   "strands/8": {
    "identical_after_step": [
@@ -1562,7 +1562,7 @@
     64,
     64
    ],
-   "fastest_step_s": 0.03461312500076019
+   "fastest_step_s": 0.03819395799655467
   },
   "per-rank/1": {
    "identical_after_step": [
@@ -1951,7 +1951,7 @@
     64,
     64
    ],
-   "fastest_step_s": 0.02755875000002561
+   "fastest_step_s": 0.028779458021745086
   },
   "per-rank/2": {
    "identical_after_step": [
@@ -2340,7 +2340,7 @@
     7,
     6
    ],
-   "fastest_step_s": 0.030254834000515984
+   "fastest_step_s": 0.03093987499596551
   },
   "per-rank/4": {
    "identical_after_step": [
@@ -2729,7 +2729,7 @@
     6,
     6
    ],
-   "fastest_step_s": 0.031313542000134476
+   "fastest_step_s": 0.032071499968878925
   },
   "per-rank/8": {
    "identical_after_step": [
@@ -3118,7 +3118,7 @@
     5,
     5
    ],
-   "fastest_step_s": 0.034091041998181026
+   "fastest_step_s": 0.03493270801845938
   }
  }
 }

@@ -50,7 +50,7 @@ Call `localize` without `strands` if you only need slots for another attention k
 ## Apple silicon
 
 ```bash
-python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.1.0/silkern-3.1.0-py3-none-any.whl"
+python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.2.0/silkern-3.2.0-py3-none-any.whl"
 ```
 
 ```python
@@ -73,6 +73,8 @@ if mx.metal.is_available():
 ```
 
 - Results are lazy, like every MLX array. A whole decode step can stay one graph.
+- `parts=` and `shared=` say how the work is divided between GPU cores. The defaults follow from the
+  shapes and the number of queries, and no choice changes a bit.
 - `localize_mlx` runs a Metal kernel on a GPU stream and MLX's own operations on a CPU
   stream. Attention needs Metal.
 - Pass the whole cache. MLX copies a slice whose rows are not contiguous before a kernel can read
@@ -85,7 +87,7 @@ if mx.metal.is_available():
 ## NVIDIA
 
 ```bash
-python -m pip install "silkern[gpu] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.1.0/silkern-3.1.0-py3-none-any.whl"
+python -m pip install "silkern[gpu] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.2.0/silkern-3.2.0-py3-none-any.whl"
 ```
 
 Every function takes `out=`, the buffers to write into. A call that receives them allocates
@@ -140,6 +142,9 @@ graph.replay()
   the graph becomes invalid.
 - Tensors must be contiguous. Only `keys` and `values` may be views whose rows lie apart:
   `cache.transpose(0, 1)` of a cache that stores heads before tokens, or `latent[..., :512]`.
+- `shared=` says how many heads that read the same keys share a program. The default follows from the
+  shapes and the number of queries, and no choice changes a bit. A larger batch can compile another
+  kernel, so warm up with the largest one, or pass `shared=` to keep to one kernel.
 - Rows wider than 4096 are localized in tiles. Pass `workspace=`, sized by
   `silkern.cuda.workspace_shape`, to keep that free of allocation too.
 
@@ -205,7 +210,7 @@ silkern-verify-mlx --require-device   # Apple silicon
 silkern-verify --require-device       # NVIDIA
 ```
 
-Each compares its backend with the Python reference, bit for bit, on ten geometries at up to 32
+Each compares its backend with the Python reference, bit for bit, on twelve geometries at up to 32
 ranks. Exit status 0 means every cell passed, 1 that one failed, and 3 that `--require-device`
 found no backend.
 

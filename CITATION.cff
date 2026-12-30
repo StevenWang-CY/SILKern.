@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: If you use SILKern in academic work, please cite this release.
-title: "SILKern: sparse attention with the same bits, however many GPUs share the KV cache"
+title: "SILKern: split-invariant LLM kernels"
 abstract: >-
   Decode context parallelism splits a KV cache across ranks, and the rounding of the attention sum
   then depends on how many there are. SILKern divides the selected tokens of sparse attention into
@@ -9,11 +9,11 @@ abstract: >-
   silicon (Metal) and CUDA (Triton), read keys and values in place, and are checked bit for bit
   against a reference written in plain Python.
 type: software
-version: "3.1.0"
+version: "3.2.0"
 date-released: "2026-12-30"
 license: Apache-2.0
 repository-code: "https://github.com/StevenWang-CY/SILKern."
-url: "https://github.com/StevenWang-CY/SILKern./releases/tag/v3.1.0"
+url: "https://github.com/StevenWang-CY/SILKern./releases/tag/v3.2.0"
 authors:
   - name: "The SILKern Authors"
 keywords:

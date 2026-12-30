@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "silkern"
-version = "3.1.0"
-description = "Sparse-attention kernels with bit-identical output, however many GPUs share the KV cache"
+version = "3.2.0"
+description = "Split-invariant LLM kernels: sparse attention with bit-identical output, however many GPUs share the KV cache"
 # Links in an index description must be absolute, so it is not the README.
 readme = "docs/package-description.md"
 requires-python = ">=3.11"

@@ -172,13 +172,13 @@ def render_banner() -> None:
     """The 1280 x 640 social card; ``cover.png`` is a screenshot of it."""
     output = outputs()[True, 1]
     s = Figure(1280, 640, "SILKern", (
-        "The woven mark and wordmark; the line 'Sparse-attention kernels with bit-identical output, "
+        "The woven mark and wordmark; the lines 'Split-invariant LLM kernels' and 'The same bits, "
         "however many GPUs share the KV cache'; and one tree of sums drawn on one, two and four "
         f"ranks, with the same output, {output}, below each."), TREE_CSS)
     body, width = lockup("banner", 104, 0, 0)
     s.items.append(f'{STYLE}<g transform="translate({number(640 - width / 2)} 158)">{body}</g>')
-    s.text(640, 236, "Sparse-attention kernels with bit-identical output,", anchor="middle", size=34)
-    s.text(640, 280, "however many GPUs share the KV cache", anchor="middle", size=34)
+    s.text(640, 238, "Split-invariant LLM kernels", anchor="middle", size=38)
+    s.text(640, 286, "The same bits, however many GPUs share the KV cache", "soft", anchor="middle", size=30)
     for column, degree in enumerate(DEGREES):
         x = 640 + (column - 1) * (TREE + 60) - TREE / 2
         s.text(x + TREE / 2, 358, "1 GPU" if degree == 1 else f"{degree} GPUs", "soft",

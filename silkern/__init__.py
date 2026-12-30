@@ -1,4 +1,4 @@
-"""Sparse attention over a paged KV cache, with the same bits however many ranks share it.
+"""Split-invariant LLM kernels: sparse attention with the same bits, however many ranks share a KV cache.
 
 Three steps, each on three backends (``reference``, ``mlx``, ``cuda``)::
 
@@ -25,7 +25,7 @@ from silkern.reference import (
 )
 from silkern.verify import conformance, conformance_mlx
 
-__version__ = "3.1.0"
+__version__ = "3.2.0"
 
 __all__ = [
     "MAX_ROW_WIDTH",

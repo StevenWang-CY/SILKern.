@@ -19,7 +19,7 @@ from pathlib import Path
 import torch
 import triton
 
-from bench.cost import BLOCK_SIZE, QUERIES, SHAPES, TOKENS, WIDTH, Shape, show
+from bench.cost import BLOCK_SIZE, LATENT, QUERIES, SHAPES, TOKENS, WIDTH, Shape, show
 from silkern import Partial, __version__, attend_cuda, combine_cuda, localize_cuda
 
 
@@ -54,7 +54,7 @@ def measure(arms: dict[str, Callable], *, blocks: int = 11, replays: int = 200) 
 
 
 def layer(shape: Shape, batch: int) -> dict:
-    """A sparse-attention layer on one rank: SILKern against what PyTorch's own attention can do.
+    """A sparse-attention layer on one rank: SILKern, and PyTorch's own attention on a copy.
 
     Every query belongs to a request of its own, with ``TOKENS`` cached tokens.
     """
@@ -65,7 +65,7 @@ def layer(shape: Shape, batch: int) -> dict:
     def normal(*shape):
         return torch.randn(*shape, generator=generator, device="cuda")
 
-    caches = [normal(size, groups, key_dim).half() for _ in range(2 if value_dim == key_dim else 1)]
+    caches = [normal(size, groups, dim).half() for dim in (key_dim, value_dim)]
     queries = normal(batch, heads, key_dim)
     table = torch.randperm(size // BLOCK_SIZE, generator=generator, device="cuda").int().view(batch, -1)
     req_ids = torch.arange(batch, dtype=torch.int32, device="cuda")
@@ -73,9 +73,10 @@ def layer(shape: Shape, batch: int) -> dict:
         torch.randperm(TOKENS, generator=generator, device="cuda")[:WIDTH] for _ in range(batch)
     ]).int()
     geometry = dict(block_size=BLOCK_SIZE, dcp_size=1, dcp_rank=0)
-    # The same cache with the tokens of a query side by side, as a mask over them needs it.
+    # The same cache with the tokens of a query side by side, as PyTorch's own attention needs it.
     whole = [x.unflatten(0, (-1, BLOCK_SIZE))[table].flatten(1, 2).transpose(1, 2).contiguous()
              for x in caches]
+    first = torch.arange(0, batch * groups * TOKENS, TOKENS, device="cuda").view(batch, groups, 1)
 
     def empty(*shape, kind=torch.float32):
         return torch.empty(shape, dtype=kind, device="cuda")
@@ -87,45 +88,27 @@ def layer(shape: Shape, batch: int) -> dict:
 
     def silkern():
         slots, counts = localize_cuda(req_ids, table, tokens, **geometry, strands=32, out=chosen)
-        values = caches[-1][..., :value_dim]
-        return combine_cuda(attend_cuda(queries, caches[0], values, slots, counts, out=partial), out=output)
+        return combine_cuda(attend_cuda(queries, *caches, slots, counts, out=partial), out=output)
 
-    sdpa = torch.nn.functional.scaled_dot_product_attention
+    def gather(together=1):
+        """Copy the selected rows first, in the steps of MLX LM when it decodes with Qwen4.
 
-    def products(q, k, v):
-        logits = q * key_dim**-0.5 @ k.transpose(-1, -2)
-        return torch.softmax(logits, -1, dtype=torch.float32).half() @ v
+        Of the heads that share a copy, ``together`` are passed as the queries of one head.
+        """
+        rows = (first + tokens[:, None]).flatten()
+        k, v = (x.flatten(0, 2).index_select(0, rows).view(batch, groups, WIDTH, -1) for x in whole)
+        q = queries.half().view(batch, -1, together, key_dim)
+        return torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, enable_gqa=q.shape[1] != groups).reshape(batch, heads, value_dim)
 
-    def by_group(attention, *cached, **options):
-        """Heads that share keys and values are queries of one head: one matrix product."""
-        q = queries.half().view(batch, groups, heads // groups, key_dim)
-        k, v = cached[0], cached[-1][..., :value_dim]
-        return attention(q, k, v, **options).reshape(batch, heads, value_dim)
-
-    def gathered(attention):
-        """The fastest of five ways to gather that we tried. Every token is valid: no mask."""
-        slots, _ = localize_cuda(req_ids, table, tokens, **geometry)
-        return by_group(attention, *(
-            x.index_select(0, slots.flatten()).view(batch, WIDTH, groups, -1).transpose(1, 2)
-            for x in caches))
-
-    def masked():
-        """Nothing is copied: every cached token is read, and a mask hides those not selected."""
-        mask = torch.zeros(batch, 1, 1, TOKENS, dtype=torch.bool, device="cuda")
-        return by_group(sdpa, *whole, attn_mask=mask.scatter_(3, tokens[:, None, None].long(), True))
-
-    arms = {
-        "silkern": silkern,
-        "gather_sdpa": lambda: gathered(sdpa),
-        "gather_matmul": lambda: gathered(products),
-        "mask_sdpa": masked,
-    }
+    arms = {"silkern": silkern, "gather": gather,
+            "gather_by_group": lambda: gather(heads // groups)}
     want, *others = (arm() for arm in arms.values())
     error = max((want - other).abs().max().item() for other in others)
     assert error < 2e-2, error
     return {**shape._asdict(), "batch": batch, "cached": TOKENS, "width": WIDTH,
             "dtype": "float16",
-            "max_difference": error, "arms": measure(arms)}
+            "max_difference": error, "arms": measure(arms, replays=200 // batch)}
 
 
 def main() -> None:
@@ -136,6 +119,7 @@ def main() -> None:
         "silkern": __version__, "device": torch.cuda.get_device_name(),
         "torch": torch.__version__, "triton": triton.__version__,
         "layer": [layer(shape, batch) for shape in SHAPES for batch in QUERIES],
+        "latent": [layer(LATENT, batch) for batch in QUERIES],
     }
     show(report)
     if options.output:

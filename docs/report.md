@@ -4,15 +4,15 @@
 
 Decode context parallelism (DCP) splits a KV cache across ranks, usually one GPU each. Every rank
 computes its part of the attention sum, and the parts are added. Floating-point addition is not
-associative, so the output depends on the number of ranks. SILKern removes that dependence for
-sparse attention. The selected tokens always form the same 32 sums, added along the same tree, and
-the number of ranks decides only where each node of the tree is computed. The kernels run on Metal
-and CUDA, and read the cache in place.
+associative, so the output depends on the number of ranks. SILKern, short for *split-invariant LLM
+kernels*, removes that dependence for sparse attention. The selected tokens always form the same 32
+sums, added along the same tree, and the number of ranks decides only where each node of the tree is
+computed. The kernels run on Metal and CUDA, and read the cache in place.
 
 ## Problem
 
 Sparse attention selects a few thousand tokens from a long context and attends to those alone;
-DeepSeek-V3.2 selects 2048 for each query token [[1]](#references). With DCP on *D* ranks, rank
+Qwen3.8-Flash-Next selects about 2048 for each query token [[1]](#references). With DCP on *D* ranks, rank
 *t* mod *D* stores token *t*. Each rank attends to the selected tokens it stores and returns a
 partial result: the weighted sum of the values, the sum of the weights, and the largest logit,
 which was subtracted before the exponential. Two things outside the model then decide the last
@@ -35,9 +35,7 @@ example when one samples text and another recomputes its probabilities.
 stored on one rank whatever that number is. Each strand is summed in the selector's order. Engines
 also deal out runs of 64 tokens, and *t* is then the number of a run. Selectors pick neighbors, so
 some strands become longer than others. If at most 8 ranks have to agree, four strands can [share
-each run](contract.md#localize), which evens them out. In ten selections of 2048 tokens that
-Qwen4-35B-A3B made in a text of 11,051, the longest strand held 2.1 times the tokens of an average
-one. With four strands to a run it held 1.2 times as many.
+each run](contract.md#localize), which evens them out.
 
 **Folding in half.** Of *n* partial results, number *i* joins number *i* + *n*/2, and so on until
 one is left. The strands of a rank are congruent modulo *D*, which makes them exactly the leaves
@@ -83,13 +81,18 @@ every slot its place.
 the cache, written to a buffer, read again. The strands are summed in parallel, each by a SIMD group
 on Metal and a program on CUDA. It takes [eight tokens at a time](contract.md#attend) and scales them
 against a running maximum, so one pass is enough. Heads that share keys and values share the reads
-too, two at a time on Metal and up to eight on CUDA. More would not fit in registers.
+too, up to four at a time on Metal and up to eight on CUDA. More would not fit in registers. In a
+launch that is too small to fill the GPU, fewer heads share, because each of them is then done sooner.
+
+A logit is the sum of 32 runs of channels, one in each lane. On Metal, up to 32 logits fold at once:
+when two lanes meet, each of them goes on with half of the logits, and every lane ends up with one. For
+32 logits that takes 31 exchanges between lanes, where 32 folds of their own would take 160.
 
 **Combine** folds what the ranks sent and divides by the weight.
 
 ## Results
 
-**Identical bits.** The [conformance suite](../silkern/verify.py) covers ten geometries, with 1
+**Identical bits.** The [conformance suite](../silkern/verify.py) covers twelve geometries, with 1
 to 16384 selected tokens, three data types and up to 32 ranks, each with block tables of its own.
 Every slot that holds no token is NaN, so a wrong address cannot pass. An Apple M5 Max and an
 NVIDIA T4 return the reference's bits in every case. On Apple silicon, [separate
@@ -99,8 +102,8 @@ to the bit.
 **Generated text.** Qwen3-1.7B answers 64 problems from MATH-500 greedily. After a dense pass over
 the problem, each layer attends only to the 128 tokens with the largest attention logits. The runs
 share everything outside attention, so the way it is summed is their only difference. With one sum
-per rank, nine of ten generations change within 384 tokens. With SILKern none does, and its fastest
-decoding step takes as long as with one sum per rank, within 5 %.
+per rank, nine of ten generations change within 384 tokens. With SILKern none does, and the fastest
+decoding step takes less than 10 % longer.
 
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-text-narrow.svg">
@@ -108,38 +111,40 @@ decoding step takes as long as with one sum per rank, within 5 %.
 </picture>
 
 **Speed.** The alternative to reading in place is to gather the selected keys and values into a
-buffer and attend to them there with MLX or PyTorch. The figure compares the two for one layer, from
-the selected positions to the output. Every query selects 2048 of the 32768 tokens in its cache;
-hiding the others behind a mask instead takes longer than gathering.
+buffer and to call MLX's or PyTorch's attention on it. The figure compares SILKern with the copy and
+the call that MLX LM makes when it decodes with Qwen4, for one layer, from the selected positions to
+the output, and for the attention shapes of six released models. The first three of them select tokens
+themselves. Every query selects 2048 of the 32768 tokens in its cache.
 
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-cost-narrow.svg">
-  <img src="../assets/fig-cost.svg" width="100%" alt="Speed of one sparse-attention layer against gathering the keys and values first, for the attention shapes of four models on an Apple M5 Max and an NVIDIA T4. SILKern is faster for three Qwen models and slower for DeepSeek-V3.2.">
+  <img src="../assets/fig-cost.svg" width="100%" alt="Speed of one sparse-attention layer against gathering the keys and values first, for the attention shapes of six models on an Apple M5 Max and an NVIDIA T4. SILKern is faster for all of them.">
 </picture>
-
-Reading in place wins where few heads share keys and values, because gathering then moves many bytes
-for each head. DeepSeek-V3.2, the only one of the four that selects tokens this way itself, is the
-opposite case. It stores one latent vector for each token, which all 128 heads use as key and as
-value. One small copy serves them all, and the framework multiplies it by their queries in half
-precision, which is faster than SILKern's float32 sums.
 
 Microseconds per layer, gathering first → SILKern:
 
 | Model | Queries | Apple M5 Max | NVIDIA T4 |
 |---|---:|---:|---:|
-| Qwen3-1.7B | 1 | 60 → 38 | 169 → 49 |
-| Qwen3-1.7B | 8 | 658 → 147 | 866 → 321 |
-| Qwen3-8B | 1 | 72 → 50 | 179 → 53 |
-| Qwen3-8B | 8 | 737 → 190 | 867 → 352 |
-| Qwen2.5-7B | 1 | 47 → 40 | 139 → 40 |
-| Qwen2.5-7B | 8 | 404 → 142 | 475 → 217 |
-| DeepSeek-V3.2 | 1 | 65 → 169 | 86 → 308 |
-| DeepSeek-V3.2 | 8 | 293 → 1315 | 569 → 2877 |
+| Qwen4-35B-A3B | 1 | 38 → 26 | 260 → 34 |
+| Qwen4-35B-A3B | 8 | 229 → 78 | 1236 → 205 |
+| Qwen3.8-Flash-Next | 1 | 42 → 33 | 261 → 48 |
+| Qwen3.8-Flash-Next | 8 | 265 → 94 | 1520 → 270 |
+| Naive-N0.5-Flash | 1 | 55 → 37 | 361 → 55 |
+| Naive-N0.5-Flash | 8 | 372 → 144 | 2459 → 349 |
+| Qwen3-1.7B | 1 | 55 → 31 | 213 → 50 |
+| Qwen3-1.7B | 8 | 396 → 140 | 1074 → 321 |
+| Qwen3-8B | 1 | 58 → 31 | 219 → 53 |
+| Qwen3-8B | 8 | 414 → 144 | 1436 → 349 |
+| Llama-3.3-70B | 1 | 66 → 40 | 260 → 62 |
+| Llama-3.3-70B | 8 | 473 → 176 | 2007 → 421 |
 
-The caches are in float16, each on one rank. The times are the fastest of many evaluations, and for
-gathering the faster of the two versions in the records. On Apple silicon they are what one more
-layer adds to a chain, because a single synchronized call mostly measures the round trip to the GPU.
-On CUDA they are one replay of a captured graph.
+The caches are in float16, each on one rank. The times are the fastest of many evaluations. On
+Apple silicon they are what one more layer adds to a chain, because a single synchronized call mostly
+measures the round trip to the GPU. On CUDA they are one replay of a captured graph.
+
+MLX LM's call has one query for every head. For some shapes it is faster to pass the heads that share
+a key as the queries of one head. SILKern is still 1.3 to 7.6 times as fast as the faster of the two.
+The second call gains most with eight queries on the T4, where the lead shrinks from 3.3–7.0 times to 1.8–3.0 times.
 
 ## Related work
 
@@ -151,8 +156,9 @@ at fixed offsets, so one piece holds tokens of several ranks [[10]](#references)
 we know of no other kernels that do this for top-k sparse attention without moving keys or values.
 CertK makes the selection itself exact over a split cache [[11]](#references).
 Thinking Machines traces most nondeterminism in LLM serving to kernels whose result depends on the
-batch [[12]](#references); SILKern's does not. SamePath gets equal bits from NVIDIA and AMD GPUs by
-fixing every operation and its order [[13]](#references).
+batch [[12]](#references); SILKern's does not. SamePath and Canonifier get equal bits from GPUs of
+several vendors for dense attention, by fixing every operation and its order [[13]](#references), or
+by adding integers [[14]](#references).
 
 ## Limits
 
@@ -165,15 +171,19 @@ fixing every operation and its order [[13]](#references).
   zero or at least 2<sup>-20</sup> in magnitude.
 - In every measurement the ranks shared one GPU. The time of a collective between GPUs is not
   included.
-- On recent NVIDIA GPUs, vLLM attends with [FlashMLA](https://github.com/deepseek-ai/FlashMLA) and
-  similar kernels, which also read a sparse selection in place. They do not run on a T4, so the
-  comparison above leaves them out.
+- The comparison above is with a copy and the framework's own attention. vLLM, MLX LM and FlashInfer
+  also have kernels that read a selection in place, each for some attention shapes. FlashInfer's uses
+  tensor cores and is usually faster than SILKern once the CPU has made a plan for the selection.
+- The kernels are made for grouped queries, where up to about 16 heads share a key. Where dozens of
+  heads do, as in multi-head latent attention, a batch of queries is served faster by gathering the
+  rows and multiplying all heads at once. With 128 heads on one key and eight queries, that takes
+  32 % of the time on the M5 Max and 37 % on the T4.
 - The T4 is older than the GPUs Triton supports officially. Run
   [`silkern-verify`](guide.md#check-your-own-machine) on yours.
 
 ## References
 
-1. DeepSeek-AI. DeepSeek-V3.2: Pushing the Frontier of Open Large Language Models. [arXiv:2512.02556](https://arxiv.org/abs/2512.02556), 2025.
+1. Qiu et al. On the Design of Qwen3.8-Next Architecture: Evaluation, Efficiency, and Training Stability. [arXiv:2608.30320](https://arxiv.org/abs/2608.30320), 2026.
 2. vLLM. Pull requests [#50365](https://github.com/vllm-project/vllm/pull/50365) and [#57458](https://github.com/vllm-project/vllm/pull/57458), 2026.
 3. vLLM. Pull request [#77428](https://github.com/vllm-project/vllm/pull/77428), 2026.
 4. Zhang et al. Deterministic Inference across Tensor Parallel Sizes That Eliminates Training-Inference Mismatch. [ICML 2026](https://proceedings.mlr.press/v306/zhang26ag.html).
@@ -186,3 +196,4 @@ fixing every operation and its order [[13]](#references).
 11. Zhao. CertK: Distributed Certified Indexing for Sharded Sparse Attention in Long-Context Language Models. [arXiv:2612.31652](https://arxiv.org/abs/2612.31652), 2026.
 12. He and Thinking Machines Lab. [Defeating Nondeterminism in LLM Inference](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/), 2025.
 13. Wang et al. SamePath: Full-Stack Deterministic LLM Inference Across GPU Generations and Vendors. [arXiv:2612.11575](https://arxiv.org/abs/2612.11575), 2026.
+14. Sonnino and Kokoris Kogias. Canonifier: Byzantine Fault-Tolerant, Deterministic LLM Inference Across Heterogeneous GPUs. [arXiv:2612.08359](https://arxiv.org/abs/2612.08359), 2026.

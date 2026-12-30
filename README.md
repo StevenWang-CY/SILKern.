@@ -2,7 +2,9 @@
 
 <img src="assets/logo-text.svg" width="350" alt="SILKern">
 
-Sparse-attention kernels with bit-identical output, however many GPUs share the KV cache.<br>
+**Split-invariant LLM kernels**
+
+Sparse attention with bit-identical output, however many GPUs share the KV cache.<br>
 For Apple silicon and CUDA.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/StevenWang-CY/SILKern./ci.yml?branch=main&label=CI)](https://github.com/StevenWang-CY/SILKern./actions/workflows/ci.yml)
@@ -56,13 +58,15 @@ tokens. With SILKern none does.
 </picture>
 
 **It reads the cache in place.** In MLX or PyTorch, the selected keys and values are usually
-gathered into a buffer first. Without that copy, a layer is faster for the attention shapes of three
-Qwen models. In DeepSeek-V3.2, the one model here that selects tokens this way itself, 128 heads
-share one small copy, and SILKern takes three to five times as long.
+gathered into a buffer first. Without that copy, a layer is faster for the attention shapes of all
+six models in the figure, the first three of which select tokens themselves. The copy is the one that
+MLX LM makes. A better call of the framework's attention [narrows the lead](docs/report.md#results) on
+the T4. Where dozens of heads share a key, as in multi-head latent attention, gathering [can be
+faster](docs/report.md#limits).
 
 <picture>
   <source media="(max-width: 767px)" srcset="assets/fig-cost-narrow.svg">
-  <img src="assets/fig-cost.svg" width="100%" alt="Speed of one sparse-attention layer against gathering the keys and values first, for the attention shapes of four models on an Apple M5 Max and an NVIDIA T4. SILKern is faster for three Qwen models and slower for DeepSeek-V3.2.">
+  <img src="assets/fig-cost.svg" width="100%" alt="Speed of one sparse-attention layer against gathering the keys and values first, for the attention shapes of six models on an Apple M5 Max and an NVIDIA T4. SILKern is faster for all of them.">
 </picture>
 
 The [report](docs/report.md) explains the method, the measurements and their limits.
@@ -70,7 +74,7 @@ The [report](docs/report.md) explains the method, the measurements and their lim
 ## Install
 
 ```bash
-python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.1.0/silkern-3.1.0-py3-none-any.whl"
+python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.2.0/silkern-3.2.0-py3-none-any.whl"
 ```
 
 `silkern[mlx]` is for Apple silicon and `silkern[gpu]` for CUDA, with PyTorch and Triton. Plain
@@ -129,10 +133,10 @@ number of ranks is a power of two up to 32. The [contract](docs/contract.md) sta
 
 ```bibtex
 @software{silkern2026,
-  title   = {SILKern: sparse attention with the same bits, however many GPUs share the KV cache},
+  title   = {SILKern: split-invariant LLM kernels},
   author  = {{The SILKern Authors}},
   year    = {2026},
-  version = {3.1.0},
+  version = {3.2.0},
   license = {Apache-2.0},
   url     = {https://github.com/StevenWang-CY/SILKern.}
 }

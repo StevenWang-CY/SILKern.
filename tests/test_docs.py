@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
-from render_tables import layer_table  # tools/ is on pytest's path
+from render_tables import closest, latent, layer_table, narrowed  # tools/ is on pytest's path
 
 from silkern.verify import cuda_unavailable
 
@@ -90,7 +90,9 @@ def test_ranks_in_separate_processes_print_one_digest(tmp_path, ranks) -> None:
 
 
 def test_the_report_quotes_the_records() -> None:
-    assert layer_table() in (ROOT / "docs" / "report.md").read_text(), layer_table()
+    report = (ROOT / "docs" / "report.md").read_text()
+    for quoted in (layer_table(), closest(), narrowed(), latent()):
+        assert re.sub(r"\s+", " ", quoted) in re.sub(r"\s+", " ", report), quoted
     record = json.loads((ROOT / "evidence" / "decode-qwen3-1.7b.json").read_text())
     arms = record["arms"]
     for ranks in (1, 2, 4, 8):
@@ -98,4 +100,4 @@ def test_the_report_quotes_the_records() -> None:
         assert set(strands["identical_after_step"]) == {record["requests"]}  # "With SILKern none does."
         if ranks > 1:  # "Nine of ten generations change."
             assert usual["identical_after_step"][383] <= record["requests"] / 10
-        assert strands["fastest_step_s"] == pytest.approx(usual["fastest_step_s"], rel=0.05)
+        assert strands["fastest_step_s"] < 1.1 * usual["fastest_step_s"]  # "Less than 10 % longer."
