@@ -41,6 +41,16 @@ def test_a_cache_may_be_a_view_whose_rows_lie_apart() -> None:
     assert torch.equal(_attention(latent, first), _attention(latent, first.contiguous()))
 
 
+@pytest.mark.parametrize("value_dim", [96, 256])
+def test_how_many_heads_share_a_program_changes_no_bit(value_dim) -> None:
+    keys, values = (torch.randn(512, 1, dim).cuda() for dim in (64, value_dim))
+    default = _attention(keys, values)
+    for shared in (1, 2, 4, 8):
+        assert torch.equal(_attention(keys, values, shared=shared), default)
+    with pytest.raises(SilkernError, match="1, 2, 4 or 8"):
+        _attention(keys, values, shared=3)
+
+
 @pytest.mark.parametrize("change", [
     dict(queries=_zeros(1, 2, 32, dtype=torch.int32, device="cpu")),
     dict(queries=_zeros(2, 2, 32, device="cpu")),

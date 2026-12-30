@@ -124,7 +124,7 @@ def test_a_large_batch_fits_the_dispatch_grid() -> None:
 
 @metal
 @pytest.mark.parametrize("change", [
-    dict(parts=8), dict(parts=16), dict(parts=32), dict(_MAX_SHARED=1), dict(_FOUR_FROM=4),
+    dict(parts=8), dict(parts=16), dict(parts=32), dict(shared=1), dict(shared=2), dict(shared=4),
     dict(_ADDRESSABLE=0),
 ], ids=str)
 def test_how_the_work_is_divided_changes_nothing_else(monkeypatch, change) -> None:
@@ -137,10 +137,25 @@ def test_how_the_work_is_divided_changes_nothing_else(monkeypatch, change) -> No
     slots, counts = localize_mlx(mx.array([0, 0]), mx.arange(8)[None], tokens, block_size=64,
                                  dcp_size=1, dcp_rank=0, strands=32)
     default = combine_mlx([attend_mlx(queries, keys, values, slots, counts)])
-    for name in change.keys() - {"parts"}:
-        monkeypatch.setattr(silkern.mlx, name, change[name])
-    other = combine_mlx([attend_mlx(queries, keys, values, slots, counts, parts=change.get("parts"))])
+    if "_ADDRESSABLE" in change:
+        monkeypatch.setattr(silkern.mlx, "_ADDRESSABLE", change.pop("_ADDRESSABLE"))
+    other = combine_mlx([attend_mlx(queries, keys, values, slots, counts, **change)])
     assert mx.array_equal(default, other).item()
+
+
+@metal
+def test_a_small_launch_shares_less(monkeypatch) -> None:
+    """On a Max, two heads need more than 128 SIMD groups and four more than 256."""
+    seen = []
+    kernel = silkern.mlx._kernel("attend")
+    monkeypatch.setattr(silkern.mlx, "_architecture", lambda: (17, "s"))
+    monkeypatch.setattr(silkern.mlx, "_kernel", lambda name: lambda **options: seen.append(
+        dict(options["template"])["SHARED"]) or kernel(**options))
+    cache = mx.ones((8, 1, 32))
+    for heads, strands in ((2, 32), (8, 32), (16, 32), (32, 32), (64, 32), (64, 8), (64, 4)):
+        slots, counts = mx.array([[0]]), mx.ones((1, strands), dtype=mx.int32)
+        attend_mlx(mx.ones((1, heads, 32)), cache, cache, slots, counts)
+    assert seen == [1, 1, 2, 2, 4, 2, 1]
 
 
 @metal
@@ -208,7 +223,7 @@ def test_malformed_selections_are_refused(index, replacement) -> None:
     dict(queries=mx.zeros((1, 2, 32), dtype=mx.int32)), dict(queries=mx.zeros((2, 2, 32))),
     dict(keys=mx.zeros((8, 1, 64))), dict(values=mx.zeros((9, 1, 32))),
     dict(values=mx.zeros((8, 1, 32), dtype=mx.float16)), dict(slots=mx.zeros((1, 4))),
-    dict(counts=mx.zeros((2,), dtype=mx.int32)), dict(parts=2), dict(parts=0),
+    dict(counts=mx.zeros((2,), dtype=mx.int32)), dict(parts=2), dict(parts=0), dict(shared=3),
 ])
 def test_malformed_attention_inputs_are_refused(change) -> None:
     good = dict(

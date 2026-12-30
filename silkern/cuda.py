@@ -29,6 +29,8 @@ DEFAULT_TILE = 1024
 #: Heads one program reduces together when they share keys and values. More of them than
 #: this no longer fit in registers once heads are wide.
 _MAX_SHARED = 8
+#: Warps that keep one SM busy. In a launch with fewer, fewer heads share a program.
+_BUSY = 5
 #: For the float kernels. They leave nothing to fuse; this forbids it as well.
 _EXACT = {"enable_fp_fusion": False}
 
@@ -231,7 +233,7 @@ if triton is not None:
     def _attend(queries, keys, values, slots, counts, out_values, out_weight, out_peak,
                 width, heads, groups, segments, key_step, key_gap, value_step, value_gap, scale, one,
                 KEY_DIM: tl.constexpr, VALUE_DIM: tl.constexpr, CHANNELS: tl.constexpr,
-                SHARED: tl.constexpr, LOAD: tl.constexpr):
+                SHARED: tl.constexpr, LOAD: tl.constexpr, AHEAD: tl.constexpr):
         """One program reduces one strand for ``SHARED`` heads that read the same cache rows.
 
         Slots of the cache lie a ``step`` apart, and the groups of a slot a ``gap``.
@@ -260,6 +262,10 @@ if triton is not None:
             inside = base + member < length
             slot = tl.load(chosen + base + member, mask=inside, other=0).to(tl.int64)
             key = keys + slot * key_step + group.to(tl.int64) * key_gap
+            value = values + slot * value_step + group.to(tl.int64) * value_gap
+            used = inside[None, :] & (channel[:, None] < VALUE_DIM)
+            if AHEAD:  # Long values travel while the logits are computed. Short ones would fill registers.
+                rows = tl.load(value[None, :] + channel[:, None], mask=used, other=0.0)
             sums = tl.zeros([SHARED, 8, 32], dtype=tl.float32)
             for first in tl.static_range(0, RUN, LOAD):
                 at = lane[:, None] * RUN + first + tl.arange(0, LOAD)[None, :]
@@ -269,10 +275,9 @@ if triton is not None:
             logits = tl.where(inside[None, :], _fold_lanes(sums, one), float("-inf"))
             top = tl.maximum(peak, tl.max(logits, axis=1))
             share, rescale = _weight_of(logits - top[:, None]), _weight_of(peak - top)
-            value = values + slot * value_step + group.to(tl.int64) * value_gap
-            rows = tl.load(value[None, :] + channel[:, None],
-                           mask=inside[None, :] & (channel[:, None] < VALUE_DIM), other=0.0)
-            # In the other order, wide heads run out of registers.
+            if not AHEAD:
+                rows = tl.load(value[None, :] + channel[:, None], mask=used, other=0.0)
+            # Before the running sums are rescaled: after it, wide heads would run out of registers.
             v, w = _unstack(rows.to(tl.float32)), _unstack(share)
             total, added = _settle(total * rescale[:, None]), tl.zeros([SHARED], dtype=tl.float32)
             for t in tl.static_range(8):
@@ -465,6 +470,22 @@ def localize_cuda(
     return slots, counts
 
 
+def _heads_at_once(members: int, warps: int, enough: int) -> int:
+    """How many of the heads that read the same keys to reduce in one program.
+
+    ``warps`` is what the launch has for every program that these heads get, and ``enough`` keeps
+    the GPU busy.
+    """
+    shared = min(1 << (members - 1).bit_length(), _MAX_SHARED)
+    while shared > 2:
+        programs, more = math.ceil(members / shared), math.ceil(members / (shared // 2))
+        # Of twelve heads, eight at a time would compute the last one five times.
+        if programs * warps >= enough and 2 * more > 3 * programs:
+            break
+        shared //= 2
+    return shared
+
+
 def attend_cuda(
     queries: Tensor,
     keys: Tensor,
@@ -473,6 +494,7 @@ def attend_cuda(
     counts: Tensor,
     *,
     scale: float | None = None,
+    shared: int | None = None,
     out: Partial | None = None,
 ) -> Partial:
     """Attention of each query over its localized slots, reading the cache in place.
@@ -480,7 +502,8 @@ def attend_cuda(
     Shapes and dtypes are those of :func:`silkern.attend_mlx`. ``keys`` and ``values`` may be
     views whose rows lie apart, such as ``cache.transpose(0, 1)`` of a cache that stores heads
     before tokens. The result has one part per strand; :func:`fold_cuda` reduces them to one
-    before they are sent.
+    before they are sent. ``shared`` is how many heads that read the same keys, 1, 2, 4 or 8, a
+    program reduces at once if it can, and never changes a result.
     """
     torch = _load_torch()
     floats = (torch.float32, torch.bfloat16, torch.float16)
@@ -497,17 +520,24 @@ def attend_cuda(
     partial = _buffers(
         torch, out, queries, inputs, values=(segments, batch, heads, value_dim),
         weight=(segments, batch, heads), peak=(segments, batch, heads))
-    shared = min(triton.next_power_of_2(heads // groups), _MAX_SHARED)
-    blocks = groups * triton.cdiv(heads // groups, shared)
+    device, members = _same_device((*inputs, *partial)), heads // groups
     channels, run = triton.next_power_of_2(value_dim), key_dim // LANES
-    with torch.cuda.device(_same_device((*inputs, *partial))):
+    warps = min(max(channels // 128, 1), 4)  # The values of eight tokens then fill 32 registers.
+    if shared is None:
+        shared = _heads_at_once(
+            members, batch * groups * segments * warps,
+            _BUSY * torch.cuda.get_device_properties(device).multi_processor_count)
+    elif integer("shared", shared) not in (1, 2, 4, 8):
+        raise SilkernError("shared must be 1, 2, 4 or 8")
+    shared = min(shared, triton.next_power_of_2(members))
+    blocks = groups * triton.cdiv(members, shared)
+    with torch.cuda.device(device):
         _attend[(batch, blocks, segments)](
             *inputs, *partial, width, heads, groups, segments, *keys.stride()[:2],
             *values.stride()[:2], float(key_dim**-0.5 if scale is None else scale), 1.0,
             KEY_DIM=key_dim, VALUE_DIM=value_dim, CHANNELS=channels, SHARED=shared,
             LOAD=min(run & -run, 8),  # The largest power of two that divides a lane's run.
-            # A warp for every 128 channels: the values of eight tokens fill 32 registers.
-            num_warps=min(max(channels // 128, 1), 4), **_EXACT)
+            AHEAD=channels >= 256, num_warps=warps, **_EXACT)
     return Partial(*partial)
 
 

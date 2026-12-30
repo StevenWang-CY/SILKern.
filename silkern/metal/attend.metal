@@ -2,7 +2,8 @@
 // one part, for one row and for SHARED heads that read the same keys and values.
 // A SIMD group is a strand. A lane is a run of channels. K and V are read in place.
 constexpr uint KEYS = KEY_DIM / 32, VALUES = VALUE_DIM / 32;
-constexpr uint LANES = 4 / SHARED;  // lanes that end up with the same logits
+constexpr uint COPIES = 4 / SHARED;  // lanes that end up with the same logit
+constexpr uint AHEAD = KEYS < 8 ? 1 : 8;  // keys to load before using the first: long ones travel together
 typedef conditional_t<LARGE, ulong, uint> Address;  // 32 bits are faster where they reach
 const uint segments = counts_shape[1], heads = queries_shape[1], groups = keys_shape[1];
 const uint lane = thread_index_in_simdgroup;
@@ -27,7 +28,7 @@ const uint length = simd_shuffle(count, ushort(segment));
 // Of every chunk of eight tokens, this lane ends up with the logit of one token and one head.
 // Its registers hold the tokens and heads by their distance (exclusive or) from these two, so
 // two lanes that meet always swap the same registers.
-const uint token = lane / 4, member = lane % 4 / LANES;
+const uint token = lane / 4, member = lane % 4 / COPIES;
 float query[SHARED][KEYS], total[SHARED][VALUES], weight[SHARED];
 UNROLL for (uint h = 0; h < SHARED; ++h) {
     const device auto* from = queries + (ITEM(h ^ member) * 32 + lane) * KEYS;
@@ -40,12 +41,13 @@ for (uint base = 0; base < length; base += 8) {
     // Past the end, repeat the last token with a weight of zero: no load waits for a condition.
     const uint own = uint(slots[start + min(base + lane % 8, length - 1)]);
     float sum[8][SHARED];
-    UNROLL for (uint t = 0; t < 8; ++t) {
-        float key[KEYS];
-        load<KEYS>(keys + RUN(t ^ token) * KEYS, key);
-        UNROLL for (uint h = 0; h < SHARED; ++h) {
-            sum[t][h] = 0.0f;
-            UNROLL for (uint c = 0; c < KEYS; ++c) sum[t][h] = fma(query[h][c], key[c], sum[t][h]);
+    UNROLL for (uint first = 0; first < 8; first += AHEAD) {
+        float key[AHEAD][KEYS];
+        UNROLL for (uint i = 0; i < AHEAD; ++i) load<KEYS>(keys + RUN((first + i) ^ token) * KEYS, key[i]);
+        UNROLL for (uint i = 0; i < AHEAD; ++i) UNROLL for (uint h = 0; h < SHARED; ++h) {
+            float x = 0.0f;
+            UNROLL for (uint c = 0; c < KEYS; ++c) x = fma(query[h][c], key[i][c], x);
+            sum[first + i][h] = x;
         }
     }
     // Fold the 32 lane sums in half. Lanes that meet split the tokens and then the heads
@@ -65,25 +67,23 @@ for (uint base = 0; base < length; base += 8) {
     peak = top;
     float old[SHARED], added[SHARED];
     UNROLL for (uint h = 0; h < SHARED; ++h) {
-        old[h] = simd_shuffle(rescale, ushort(h * LANES));
+        old[h] = simd_shuffle(rescale, ushort(h * COPIES));
         added[h] = 0.0f;
         UNROLL for (uint c = 0; c < VALUES; ++c) total[h][c] = settle(total[h][c] * old[h]);
     }
-    UNROLL for (uint t = 0; t < 8; ++t) {
-        float value[VALUES];
-        load<VALUES>(values + RUN(t) * VALUES, value);
-        UNROLL for (uint h = 0; h < SHARED; ++h) {
-            const float w = simd_shuffle(share, ushort(4 * t + h * LANES));
-            added[h] += w;
-            UNROLL for (uint c = 0; c < VALUES; ++c) total[h][c] = fma(w, value[c], total[h][c]);
-        }
+    float value[8][VALUES];
+    UNROLL for (uint t = 0; t < 8; ++t) load<VALUES>(values + RUN(t) * VALUES, value[t]);
+    UNROLL for (uint t = 0; t < 8; ++t) UNROLL for (uint h = 0; h < SHARED; ++h) {
+        const float w = simd_shuffle(share, ushort(4 * t + h * COPIES));
+        added[h] += w;
+        UNROLL for (uint c = 0; c < VALUES; ++c) total[h][c] = fma(w, value[t][c], total[h][c]);
     }
     UNROLL for (uint h = 0; h < SHARED; ++h) weight[h] = fma(weight[h], old[h], added[h]);
 }
 
 // Fold the strands in half. A lane keeps its channels, so strands meet lane by lane.
 float largest[SHARED];
-UNROLL for (uint h = 0; h < SHARED; ++h) largest[h] = simd_shuffle(peak, ushort(h * LANES));
+UNROLL for (uint h = 0; h < SHARED; ++h) largest[h] = simd_shuffle(peak, ushort(h * COPIES));
 threadgroup float sent[MEETINGS][32][SHARED][VALUES];
 threadgroup float2 state[MEETINGS][SHARED];
 for (uint middle = strands / 2; middle > 0; middle /= 2) {

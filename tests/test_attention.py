@@ -8,6 +8,7 @@ import random
 import pytest
 
 from silkern import Partial, SilkernError, combine_reference
+from silkern.cuda import _heads_at_once
 from silkern.float32 import exp, single
 from silkern.verify import MATRIX, Backend, Cell, Fixture, _same
 
@@ -187,3 +188,9 @@ def test_every_weight_has_the_bits_of_the_reference(attending) -> None:
         attending.array([[8]] * rows), scale=1.0)
     weights = [head[0][:8] for head in attending.tolist(partial.values)[0]]
     assert _same(weights, [[exp(logit) for logit in row] for row in logits])
+
+
+def test_a_cuda_program_takes_as_many_heads_as_pays() -> None:
+    """Fewer while the GPU is not busy, and fewer if more would compute a head too often."""
+    assert [_heads_at_once(heads, 10**6, 200) for heads in (1, 2, 4, 7, 8, 12, 16)] == [1, 2, 4, 8, 8, 4, 8]
+    assert [_heads_at_once(8, warps, 200) for warps in (64, 128, 256)] == [2, 4, 8]

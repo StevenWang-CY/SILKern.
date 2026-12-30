@@ -22,10 +22,13 @@ if TYPE_CHECKING:
 
     StreamLike = mx.Stream | mx.ThreadLocalStream | mx.Device | mx.DeviceType
 
-#: One threadgroup reduces 1, 2 or 4 heads that share keys and values. Four of them are faster
-#: than two if a key serves at least 8 heads, and if a key and a value have no more channels
+#: One threadgroup reduces 1, 2 or 4 heads that read the same keys and values. Four of them are
+#: faster than two if a key serves at least 8 heads, and if a key and a value have no more channels
 #: together than this.
-_MAX_SHARED, _FOUR_FROM, _FOUR_FIT = 4, 8, 320
+_FOUR_FROM, _FOUR_FIT = 8, 512
+#: The more heads share, the more SIMD groups it takes to keep the GPU busy: for each of the heads
+#: 64 on a Max (s), 128 on an Ultra (d), and 16 elsewhere. A smaller launch shares less.
+_BUSY = {"s": 64, "d": 128}
 #: The strands of one part share a threadgroup. Eight of them are 256 threads, which every
 #: Apple GPU accepts even for a large kernel, and they meet in its threadgroup memory.
 _MAX_MEETING = 8
@@ -66,14 +69,19 @@ def _kernel(name: str) -> Any:
 
 
 @cache
+def _architecture() -> tuple[int, str]:
+    """The generation of the GPU, 15 for the M3, and the letter that stands for its size."""
+    mx = _load_mlx()
+    found = re.search(r"_g(\d+)(\w)", mx.device_info(mx.gpu).get("architecture", ""))
+    return (int(found[1]), found[2]) if found else (0, "")
+
+
 def _large_threadgroups() -> bool:
     """Whether 512 threads can share a threadgroup of any kernel, as on the M3 and later GPUs.
 
     On older ones, a kernel that needs many registers gets fewer threads.
     """
-    mx = _load_mlx()
-    generation = re.search(r"_g(\d+)", mx.device_info(mx.gpu).get("architecture", ""))
-    return generation is not None and int(generation[1]) >= 15
+    return _architecture()[0] >= 15
 
 
 def _stream(mx: Any, stream: StreamLike | None) -> tuple[Any, bool]:
@@ -227,6 +235,7 @@ def attend_mlx(
     *,
     scale: float | None = None,
     parts: int | None = None,
+    shared: int | None = None,
     stream: StreamLike | None = None,
 ) -> Partial:
     """Attention of each query over its localized slots, reading the cache in place.
@@ -237,8 +246,9 @@ def attend_mlx(
     ``slots`` and ``counts`` come from :func:`localize_mlx`. Pass the whole cache: MLX
     copies a slice of it whose rows are not contiguous before any kernel can read it.
 
-    ``parts`` is how many subtrees to leave for :func:`combine_mlx`. It decides how
-    many GPU cores share one head and never changes a result.
+    ``parts`` is how many subtrees to leave for :func:`combine_mlx`, and ``shared`` how many
+    heads that read the same keys, 1, 2 or 4, a threadgroup reduces at once if it can. They
+    divide the work between GPU cores and never change a result.
     """
     mx = _load_mlx()
     target = _require_metal(mx, stream)
@@ -256,22 +266,26 @@ def attend_mlx(
         raise SilkernError("slots and counts must have one row per query")
     check_attention(
         heads=heads, groups=groups, key_dim=key_dim, value_dim=value_dim, segments=segments)
-    members = heads // groups
-    four = members >= _FOUR_FROM and key_dim + value_dim <= _FOUR_FIT
-    shared = min(_MAX_SHARED, 4 if four else 2)
     message = 4 * value_dim + 8  # what one strand hands to another for one head, in bytes
     if message > _THREADGROUP_BYTES:
         raise SilkernError("value_dim must be at most 8160")
-    while shared > members or shared * message > _THREADGROUP_BYTES:
-        shared //= 2
     least = max(1, segments // _MAX_MEETING)
-    while segments // least // 2 * shared * message > _THREADGROUP_BYTES:
+    while segments // least // 2 * message > _THREADGROUP_BYTES:
         least *= 2
     parts = integer("parts", min(max(4, least), segments) if parts is None else parts)
     if not least <= parts <= segments or parts & (parts - 1):
         raise SilkernError(f"parts must be a power of two from {least} to {segments}")
+    strands, members = segments // parts, heads // groups
+    if shared is None:
+        shared = 4 if members >= _FOUR_FROM and key_dim + value_dim <= _FOUR_FIT else 2
+        busy = _BUSY.get(_architecture()[1], 16)
+        while shared > 1 and batch * groups * math.ceil(members / shared) * segments <= busy * shared:
+            shared //= 2
+    elif integer("shared", shared) not in (1, 2, 4):
+        raise SilkernError("shared must be 1, 2 or 4")
+    while shared > members or max(1, strands // 2) * shared * message > _THREADGROUP_BYTES:
+        shared //= 2
     blocks = groups * math.ceil(members / shared)
-    strands = segments // parts
     return Partial(*_kernel("attend")(
         inputs=[queries, keys, values, slots, counts,
                 mx.array(key_dim**-0.5 if scale is None else scale, dtype=mx.float32)],

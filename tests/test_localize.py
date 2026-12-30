@@ -79,7 +79,8 @@ def test_random_geometries(backend) -> None:
         )
 
 
-@pytest.mark.parametrize("width", [4096, 4097, MAX_ROW_WIDTH])
+# On either side of the widths at which CUDA and Metal divide a row differently, and the widest.
+@pytest.mark.parametrize("width", [4096, 4097, 8192, 8193, MAX_ROW_WIDTH])
 @pytest.mark.parametrize("fill", ["random", "one strand", "nothing"])
 def test_wide_and_skewed_rows(backend, width, fill) -> None:
     rng = random.Random(width)

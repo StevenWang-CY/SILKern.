@@ -9,6 +9,7 @@ a wrong address cannot go unnoticed. The checks are equalities, not tolerances:
 ``attention``  the output has the reference's bits
 ``degrees``    the output has the same bits at every degree
 ``folded``     so it has when each rank folds its own parts before sending them
+``shared``     and with every number of heads that a program can reduce at once
 ``batch``      each row alone gives the bits it gives inside the batch
 ``repeat``     a second evaluation, on inputs in another memory layout, changes nothing
 
@@ -33,7 +34,7 @@ from silkern.errors import SilkernError
 from silkern.float32 import single
 from silkern.geometry import integer
 
-CHECKS = ("localize", "attention", "degrees", "folded", "batch", "repeat")
+CHECKS = ("localize", "attention", "degrees", "folded", "shared", "batch", "repeat")
 #: The two ways the CUDA backend localizes: a whole row at once, or tile by tile.
 ARMS = ("row_stable", "tiled_stable")
 
@@ -73,12 +74,15 @@ class Cell:
 #: Widths straddle a chunk (8), a SIMD group (32), one column per Metal thread (512), one
 #: launch on CUDA (4096), and the limit. 17 rows are too many to share between CUDA programs.
 #: In one cell four strands share every run of tokens. Between one and nine heads share keys
-#: and values, which have between 32 and 576 channels.
+#: and values, which have between 32 and 576 channels. Eight share short ones and long ones,
+#: which the kernels load in another order.
 MATRIX = (
     Cell(width=1, strands=1),
     Cell(width=7, batch=17, heads=4, groups=2, value_dim=64),
     Cell(width=33, block_size=8, interleave=4, strands=4, heads=8, key_dim=192, value_dim=160),
     Cell(width=40, batch=1, heads=9, key_dim=576, value_dim=512, dtype="bfloat16"),
+    Cell(width=40, batch=2, heads=16, groups=2, key_dim=256, value_dim=256, dtype="float16"),
+    Cell(width=40, heads=8, key_dim=128, value_dim=128, dtype="bfloat16"),
     Cell(width=255, block_size=32, interleave=32, strands=16, heads=3, dtype="bfloat16", max_ranks=4),
     Cell(width=257, block_size=64, interleave=2, heads=8, groups=2, dtype="float16"),
     Cell(width=513, block_size=64, key_dim=128, value_dim=96, dtype="bfloat16"),
@@ -144,6 +148,9 @@ class Backend:
     name = "reference"
     device = "Python"
     attention = True
+    #: How many heads that read the same keys a program can reduce at once. By default that
+    #: follows from the size of the launch, so the ``shared`` check tries all of them.
+    sharing: tuple[int, ...] = ()
     metadata: dict[str, Any] = {}
 
     def array(self, data: list, dtype: str = "int32", layout: int = 0) -> Any:
@@ -262,6 +269,7 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
     first: list | None = None
     for degree in cell.degrees:
         partials, again = [], []
+        shared = {n: [] for n in backend.sharing if n < 2 * cell.heads // cell.groups}
         for rank in range(degree):
             table, keys, values = fixture.split(degree, rank)
             geometry = dict(dcp_size=degree, dcp_rank=rank, **cell.geometry)
@@ -277,6 +285,9 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
                     floats = [backend.array(fixture.queries, "float32", layout),
                               *backend.cache(keys, values, cell.dtype, layout)]
                     (again if layout else partials).append(backend.attend(*floats, slots, counts))
+                    if layout == 0:
+                        for n, parts in shared.items():
+                            parts.append(backend.attend(*floats, slots, counts, shared=n))
             if degree == 1 and backend.attention:
                 want = correct.combine([correct.attend(fixture.queries, keys, values, *expected)])
                 checks["batch"] = _rows_alone(backend, fixture, floats, slots, counts, want)
@@ -289,6 +300,8 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
         checks["folded"] &= _same(
             backend.tolist(backend.combine([backend.fold(p) for p in partials])), first
         )
+        checks["shared"] &= all(
+            _same(backend.tolist(backend.combine(parts)), first) for parts in shared.values())
         checks["repeat"] &= _same(backend.tolist(backend.combine(again)), first)
     return {**checks, **backend.extra(fixture)}
 
@@ -323,6 +336,8 @@ def run(backend: Backend, cells: Sequence[Cell] = MATRIX, *, seed: int = 0) -> R
 
 class MLXBackend(Backend):
     """Metal on the GPU, or MLX's own operations on the CPU for localization alone."""
+
+    sharing = (1, 2, 4)
 
     def __init__(self, *, metal: bool) -> None:
         from silkern import mlx
@@ -363,6 +378,7 @@ class CUDABackend(Backend):
     """The Triton kernels on the current CUDA device; ``tile_size`` forces tiled localization."""
 
     GUARD = 64
+    sharing = (1, 2, 4, 8)
 
     def __init__(self, tile_size: int | None = None) -> None:
         import torch
@@ -438,8 +454,8 @@ class CUDABackend(Backend):
             self.api.localize_cuda(
                 *bound[:3], dcp_size=1, dcp_rank=0, **cell.geometry, tile_size=self.tile_size,
                 out=(slots, counts), workspace=workspace)
-            state = self.api.attend_cuda(
-                *bound[3:], slots, counts, out=reference.Partial(*partial))
+            state = self.api.attend_cuda(  # As in a large launch, where most heads share a program.
+                *bound[3:], slots, counts, shared=self.sharing[-1], out=reference.Partial(*partial))
             self.api.combine_cuda([state], out=output)
 
         launch()

@@ -110,12 +110,25 @@ class ManyHeads(Backend):
         return partial._replace(weight=[[[2 * w for w in row] for row in part] for part in partial.weight])
 
 
+class FourAtOnce(Backend):
+    """Goes wrong only when a program reduces four heads, which no launch of this size does by itself."""
+
+    sharing = (1, 2, 4, 8)
+
+    def attend(self, *arrays, shared=None, **options):
+        partial = super().attend(*arrays, **options)
+        if shared != 4:
+            return partial
+        return partial._replace(weight=[[[2 * w for w in row] for row in part] for part in partial.weight])
+
+
 @pytest.mark.parametrize("mutant, caught", [
     (Backend, set()),
     (Unmapped, {"localize", "attention"}),
     (Unsettled, {"attention"}),
     (HeavyTail, {"attention"}),
     (ManyHeads, {"attention"}),
+    (FourAtOnce, {"shared"}),
     (Shuffled, {"localize", "attention", "degrees", "repeat"}),
     (OneStrandPerRank, {"attention", "degrees"}),
     (NeighboursFirst, {"attention", "degrees", "folded"}),
@@ -145,10 +158,14 @@ def test_a_sweep_needs_cells() -> None:
             verify.run(Backend(), cells)
 
 
-def test_the_matrix_has_few_and_many_rows() -> None:
-    """The CUDA backend has a way to localize each."""
+def test_the_matrix_has_few_and_many_rows_and_heads() -> None:
+    """The CUDA backend has a way to localize each number of rows. Both backends have a kernel for
+    each number of heads that share a program, and load rows of 256 channels or more ahead."""
     batches = [cell.batch for cell in MATRIX]
     assert min(batches) <= FEW_ROWS < max(batches)
+    assert {min(cell.heads // cell.groups, 8) for cell in MATRIX} >= {1, 2, 4, 8}
+    crowded = [cell for cell in MATRIX if cell.heads // cell.groups >= 8]
+    assert {(c.key_dim >= 256, c.value_dim >= 256) for c in crowded} == {(False, False), (True, True)}
 
 
 @pytest.mark.mlx
