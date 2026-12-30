@@ -1,50 +1,57 @@
-// Body of one kernel; MLX writes its signature. One threadgroup localizes one row:
-// 256 threads own ITEMS consecutive columns each. Survivors move to
+// Body of one kernel; MLX writes its signature. One threadgroup localizes one row. Each of its
+// eight SIMD groups owns 32 * ITEMS consecutive columns, 32 at a time. Survivors move to
 //   first[strand][SIMD group] + earlier survivors of that strand in the SIMD group,
 // which depends on column order alone. No slot is ever reserved by whoever comes first.
-constexpr uint WORDS = (SEGMENTS + 1) / 2;  // two 16-bit counters per word
+#define BALLOT(x) uint(simd_vote::vote_t(simd_ballot(x)))  // one bit from every lane
+constexpr uint RUNS = SEGMENTS / SPLIT;  // SPLIT strands share a run of INTERLEAVE tokens
 const uint row = threadgroup_position_in_grid.y;
 const uint lane = thread_index_in_simdgroup;
 const uint group = simdgroup_index_in_threadgroup;
 const uint thread_id = group * 32 + lane;
-const uint block_size = geometry[0], ranks = geometry[1], rank = geometry[2], interleave = geometry[3];
 const uint width = tokens_shape[1];
 const uint blocks = block_table_shape[1];
 const uint request = uint(req_ids[row]);  // a negative id becomes too large
 const bool routed = request < uint(block_table_shape[0]);
 
+// No load waits for a condition, so the loads of a thread overlap.
+uint token[ITEMS], segment[ITEMS], place[ITEMS];
 int slot[ITEMS];
-uint segment[ITEMS];
-uint before[WORDS] = {0};
 for (uint i = 0; i < ITEMS; ++i) {
-    segment[i] = SEGMENTS;
-    const uint column = thread_id * ITEMS + i;
-    const uint token = column < width ? uint(tokens[row * width + column]) : ~0u;
-    if (!routed || token > INT_MAX) continue;
-    const uint period = token / interleave / ranks;
-    const uint local = period * interleave + token % interleave;
-    const uint block = local / block_size;
-    if ((token / interleave) % ranks != rank || block >= blocks) continue;
-    const int physical = block_table[request * blocks + block];
-    if (physical < 0) continue;
-    slot[i] = physical * int(block_size) + int(local % block_size);
-    segment[i] = period % SEGMENTS;
-    before[segment[i] / 2] += 1u << (16 * (segment[i] % 2));
+    const uint column = (group * ITEMS + i) * 32 + lane;
+    const uint read = uint(tokens[row * width + min(column, width - 1)]);
+    token[i] = column < width ? read : ~0u;
 }
-
-threadgroup uint counted[8][WORDS];
-for (uint w = 0; w < WORDS; ++w) {
-    const uint own = before[w];
-    before[w] = simd_prefix_exclusive_sum(own);
-    if (lane == 31) counted[group][w] = before[w] + own;
+for (uint i = 0; i < ITEMS; ++i) {
+    const uint turn = token[i] / INTERLEAVE, period = turn / RANKS;
+    const uint local = period * INTERLEAVE + token[i] % INTERLEAVE;
+    const uint block = local / BLOCK_SIZE;
+    const bool own = routed && token[i] <= INT_MAX && turn % RANKS == uint(rank) && block < blocks;
+    const int physical = block_table[own ? request * blocks + block : 0];
+    slot[i] = int(uint(physical) * BLOCK_SIZE + local % BLOCK_SIZE);  // may wrap if it is dropped
+    segment[i] = own && physical >= 0 ? period % RUNS + token[i] % SPLIT * RUNS : SEGMENTS;
 }
+// Lane s counts the survivors of segment s. One ballot for each bit tells every lane which lanes
+// hold its own token's segment, and which hold the one it counts. Dropped tokens have a bit of
+// their own.
+uint counter = 0;
+for (uint i = 0; i < ITEMS; ++i) {
+    uint same = ~0u, mine = ~0u;
+    UNROLL for (uint bit = 1; bit <= SEGMENTS; bit *= 2) {
+        const uint set = BALLOT((segment[i] & bit) != 0);
+        same &= segment[i] & bit ? set : ~set;
+        mine &= lane & bit ? set : ~set;
+    }
+    place[i] = simd_shuffle(counter, ushort(segment[i] % 32)) + popcount(same & ((1u << lane) - 1));
+    counter += popcount(mine);
+}
+threadgroup uint counted[8][32];
+counted[group][lane] = counter;
 threadgroup_barrier(mem_flags::mem_threadgroup);
 
 // Thread j now holds one count, of segment j / 8 in SIMD group j % 8. A prefix sum in
 // that order gives every (segment, SIMD group) pair its first destination.
 threadgroup uint first[SEGMENTS * 8 + 1], partial[8];
-const uint s = thread_id / 8;
-const uint count = s < SEGMENTS ? (counted[thread_id % 8][s / 2] >> (16 * (s % 2))) & 0xffff : 0;
+const uint count = thread_id < SEGMENTS * 8 ? counted[thread_id % 8][thread_id / 8] : 0;
 uint prefix = simd_prefix_exclusive_sum(count);
 if (lane == 31) partial[group] = prefix + count;
 threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -56,12 +63,9 @@ threadgroup_barrier(mem_flags::mem_threadgroup);
 if (thread_id < SEGMENTS) {
     counts[row * SEGMENTS + thread_id] = int(first[thread_id * 8 + 8] - first[thread_id * 8]);
 }
+const uint kept = first[SEGMENTS * 8];
 for (uint i = 0; i < ITEMS; ++i) {
-    if (segment[i] == SEGMENTS) continue;
-    const uint w = segment[i] / 2, shift = 16 * (segment[i] % 2);
-    slots[row * width + first[segment[i] * 8 + group] + ((before[w] >> shift) & 0xffff)] = slot[i];
-    before[w] += 1u << shift;
-}
-for (uint column = thread_id; column < width; column += 256) {
-    if (column >= first[SEGMENTS * 8]) slots[row * width + column] = -1;
+    if (segment[i] < SEGMENTS) slots[row * width + first[segment[i] * 8 + group] + place[i]] = slot[i];
+    const uint column = i * 256 + thread_id;
+    if (column >= kept && column < width) slots[row * width + column] = -1;
 }

@@ -34,13 +34,13 @@ from silkern.float32 import single
 from silkern.geometry import integer
 
 CHECKS = ("localize", "attention", "degrees", "folded", "batch", "repeat")
-#: The two ways the CUDA backend localizes: one program per row, or tile by tile.
+#: The two ways the CUDA backend localizes: a whole row at once, or tile by tile.
 ARMS = ("row_stable", "tiled_stable")
 
 
 @dataclass(frozen=True, slots=True)
 class Cell:
-    """One geometry to check, at every degree of parallelism that its strands allow."""
+    """One geometry to check, on every number of ranks that ``max_ranks`` or its strands allow."""
 
     width: int
     block_size: int = 16
@@ -52,26 +52,34 @@ class Cell:
     key_dim: int = 32
     value_dim: int = 32
     dtype: str = "float32"
+    max_ranks: int | None = None
 
     def __post_init__(self) -> None:
         for name, value in asdict(self).items():
-            if name != "dtype":
+            if name != "dtype" and (name, value) != ("max_ranks", None):
                 integer(name, value)
 
     @property
     def degrees(self) -> tuple[int, ...]:
-        return tuple(2**i for i in range(self.strands.bit_length()))
+        return tuple(2**i for i in range((self.max_ranks or self.strands).bit_length()))
+
+    @property
+    def geometry(self) -> dict[str, int | None]:
+        """What ``localize`` has to know besides the rank."""
+        return dict(block_size=self.block_size, dcp_interleave=self.interleave,
+                    strands=self.strands, max_ranks=self.max_ranks)
 
 
 #: Widths straddle a chunk (8), a SIMD group (32), one column per thread (256), one
-#: program per row (4096), and the limit. Between one and nine heads share keys and values,
-#: which have between 32 channels and as many as a latent cache.
+#: launch on CUDA (4096), and the limit. 17 rows are too many to share between CUDA programs.
+#: In one cell four strands share every run of tokens. Between one and nine heads share keys
+#: and values, which have between 32 channels and as many as a latent cache.
 MATRIX = (
     Cell(width=1, strands=1),
-    Cell(width=7, strands=8, heads=4, groups=2, value_dim=64),
+    Cell(width=7, batch=17, heads=4, groups=2, value_dim=64),
     Cell(width=33, block_size=8, interleave=4, strands=4, heads=8, key_dim=256, value_dim=160),
     Cell(width=40, batch=1, heads=9, key_dim=576, value_dim=512, dtype="bfloat16"),
-    Cell(width=255, block_size=32, strands=16, heads=3, dtype="bfloat16"),
+    Cell(width=255, block_size=32, interleave=32, strands=16, heads=3, dtype="bfloat16", max_ranks=4),
     Cell(width=257, block_size=64, interleave=2, heads=8, groups=2, dtype="float16"),
     Cell(width=600, block_size=64, key_dim=128, value_dim=96, dtype="bfloat16"),
     Cell(width=2048, block_size=64, batch=2, key_dim=64, value_dim=64),
@@ -256,10 +264,7 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
         partials, again = [], []
         for rank in range(degree):
             table, keys, values = fixture.split(degree, rank)
-            geometry = dict(
-                block_size=cell.block_size, dcp_size=degree, dcp_rank=rank,
-                dcp_interleave=cell.interleave, strands=cell.strands,
-            )
+            geometry = dict(dcp_size=degree, dcp_rank=rank, **cell.geometry)
             expected = correct.localize(fixture.req_ids, table, fixture.tokens, **geometry)
             for layout in (0, 1):
                 slots, counts = backend.localize(
@@ -414,8 +419,7 @@ class CUDABackend(Backend):
                     (each.req_ids, "int32"), (table, "int32"), (each.tokens, "int32"),
                     (each.queries, "float32"), (keys, cell.dtype), (values, cell.dtype))])
             chosen = reference.localize_reference(
-                each.req_ids, table, each.tokens, block_size=cell.block_size, dcp_size=1,
-                dcp_rank=0, dcp_interleave=cell.interleave, strands=cell.strands)
+                each.req_ids, table, each.tokens, dcp_size=1, dcp_rank=0, **cell.geometry)
             wanted.append(reference.combine_reference(
                 [reference.attend_reference(each.queries, keys, values, *chosen)]))
         bound = [x.clone() for x in staged[1]]
@@ -432,8 +436,7 @@ class CUDABackend(Backend):
 
         def launch() -> None:
             self.api.localize_cuda(
-                *bound[:3], block_size=cell.block_size, dcp_size=1, dcp_rank=0,
-                dcp_interleave=cell.interleave, strands=cell.strands, tile_size=self.tile_size,
+                *bound[:3], dcp_size=1, dcp_rank=0, **cell.geometry, tile_size=self.tile_size,
                 out=(slots, counts), workspace=workspace)
             state = self.api.attend_cuda(
                 *bound[3:], slots, counts, out=reference.Partial(*partial))

@@ -20,8 +20,10 @@ from silkern.reference import LANES, Partial, check_attention
 if TYPE_CHECKING:
     from torch import Tensor
 
-#: Widest row one program localizes; wider rows, or an explicit ``tile_size``, use three launches.
+#: Widest row localized in one launch; wider rows, or an explicit ``tile_size``, take three.
 ROW_PROGRAM = 4096
+#: Up to this many rows leave a GPU half empty, and it is faster if several programs share a row.
+FEW_ROWS = 16
 TILE_SIZES = (64, 128, 256, 512, 1024, 2048, 4096)
 DEFAULT_TILE = 1024
 #: Heads one program reduces together when they share keys and values. More of them than
@@ -42,8 +44,9 @@ if triton is not None:
     @triton.jit
     def _map(tokens, table, request, column, inside, requests, blocks, rank,
              BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr, INTERLEAVE: tl.constexpr,
-             SEGMENTS: tl.constexpr):
+             SEGMENTS: tl.constexpr, SPLIT: tl.constexpr):
         """Each column's slot, its segment, and whether this rank stores it."""
+        RUNS: tl.constexpr = SEGMENTS // SPLIT  # SPLIT strands share a run of INTERLEAVE tokens.
         token = tl.load(tokens + column, mask=inside, other=-1)
         period = token // INTERLEAVE // RANKS
         local = period * INTERLEAVE + token % INTERLEAVE
@@ -52,7 +55,7 @@ if triton is not None:
         owned = owned & (request >= 0) & (request < requests)
         physical = tl.load(table + request.to(tl.int64) * blocks + block, mask=owned, other=-1)
         slot = physical * BLOCK_SIZE + local % BLOCK_SIZE
-        return slot, period % SEGMENTS, owned & (physical >= 0)
+        return slot, period % RUNS + token % SPLIT * RUNS, owned & (physical >= 0)
 
     @triton.jit
     def _ones(segment, here):
@@ -70,42 +73,53 @@ if triton is not None:
     @_varying
     def _localize_rows(req_ids, table, tokens, slots, counts, width, requests, blocks, rank,
                        COLUMNS: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
-                       INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
-        """One program per row. Prefix sums over the row number the survivors of each segment."""
-        row = tl.program_id(0).to(tl.int64)
+                       INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr, SPLIT: tl.constexpr,
+                       WORDS: tl.constexpr):
+        """Every program of a row places the survivors of ``WORDS`` times four segments.
+
+        A prefix sum over the row numbers the survivors of four segments at once.
+        """
+        row, turn = tl.program_id(0).to(tl.int64), tl.program_id(1)
         column = tl.arange(0, COLUMNS)
         inside = column < width
         slot, segment, valid = _map(
             tokens + row * width, table, tl.load(req_ids + row), column, inside, requests, blocks,
-            rank, BLOCK_SIZE, RANKS, INTERLEAVE, SEGMENTS)
+            rank, BLOCK_SIZE, RANKS, INTERLEAVE, SEGMENTS, SPLIT)
+        owner = segment // (4 * WORDS)
         position = tl.zeros([COLUMNS], dtype=tl.int32)
-        kept = tl.zeros([], dtype=tl.int64)
+        if 4 * WORDS < SEGMENTS:  # Other programs place survivors before this one's.
+            kept = tl.sum(tl.where(valid & (owner < turn), 1, 0), axis=0).to(tl.int64)
+        else:
+            kept = tl.zeros([], dtype=tl.int64)
         lane = tl.arange(0, 4)
-        for word in tl.static_range((SEGMENTS + 3) // 4):
+        for i in tl.static_range(WORDS):
+            word = turn * WORDS + i
             here = valid & (segment // 4 == word)
             one = _ones(segment, here)
             total = tl.sum(one, axis=0)
             tl.store(counts + row * SEGMENTS + 4 * word + lane, _field(total, lane),
                      mask=4 * word + lane < SEGMENTS)
-            # Multiplying by a one in every field turns four counts into their running sums.
-            running = total * 0x0001000100010001
-            first = kept * 0x0001000100010001 + (running << 16)
+            # Multiplying by a one in every field turns counts into running sums, the segments' ends.
+            end = (kept + total) * 0x0001000100010001
+            first = (end << 16) + kept
             position = tl.where(
                 here, _field(first + tl.cumsum(one, axis=0) - one, segment), position)
-            kept += (running >> 48) & 0xFFFF
-        tl.store(slots + row * width + position, slot, mask=valid)
-        tl.store(slots + row * width + column, -1, mask=inside & (column >= kept))
+            kept = end >> 48
+        tl.store(slots + row * width + position, slot, mask=valid & (owner == turn))
+        # The last program knows where the survivors end.
+        last = turn == tl.num_programs(1) - 1
+        tl.store(slots + row * width + column, -1, mask=inside & (column >= kept) & last)
 
     @_varying
     def _count_tiles(req_ids, table, tokens, offsets, width, requests, blocks, rank, tiles,
                      TILE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
-                     INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
+                     INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr, SPLIT: tl.constexpr):
         """Survivors of each segment in each tile."""
         row, tile = tl.program_id(0).to(tl.int64), tl.program_id(1)
         column = tile * TILE + tl.arange(0, TILE)
         _, segment, valid = _map(
             tokens + row * width, table, tl.load(req_ids + row), column, column < width, requests,
-            blocks, rank, BLOCK_SIZE, RANKS, INTERLEAVE, SEGMENTS)
+            blocks, rank, BLOCK_SIZE, RANKS, INTERLEAVE, SEGMENTS, SPLIT)
         entry = offsets + row * (SEGMENTS * tiles + 1) + tile
         lane = tl.arange(0, 4)
         for word in tl.static_range((SEGMENTS + 3) // 4):
@@ -130,13 +144,13 @@ if triton is not None:
     @_varying
     def _scatter_tiles(req_ids, table, tokens, slots, offsets, width, requests, blocks, rank, tiles,
                        TILE: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
-                       INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr):
+                       INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr, SPLIT: tl.constexpr):
         """Every tile maps its columns again and writes its survivors where they belong."""
         row, tile = tl.program_id(0).to(tl.int64), tl.program_id(1)
         column = tile * TILE + tl.arange(0, TILE)
         slot, segment, valid = _map(
             tokens + row * width, table, tl.load(req_ids + row), column, column < width, requests,
-            blocks, rank, BLOCK_SIZE, RANKS, INTERLEAVE, SEGMENTS)
+            blocks, rank, BLOCK_SIZE, RANKS, INTERLEAVE, SEGMENTS, SPLIT)
         entry = offsets + row * (SEGMENTS * tiles + 1)
         position = tl.load(entry + segment * tiles + tile, mask=valid, other=0)
         for word in tl.static_range((SEGMENTS + 3) // 4):
@@ -167,9 +181,9 @@ if triton is not None:
         weight = tl.where(x <= -40.0, 0.0, bits.to(tl.float32, bitcast=True))
         return tl.where(x != x, x, weight)
 
-    # Triton runs LLVM's vectorizer, which can reorder a chain of additions once its terms
-    # share a thread. It leaves fma alone. So the sums below add with fma as well, times a
-    # one that only arrives at run time, where no compiler can simplify it away.
+    # The LLVM snapshot in Triton 3.8 can reorder a chain of additions once its terms share a
+    # thread. It leaves fma alone. So the sums below add with fma as well, times a one that
+    # only arrives at run time, where no compiler can simplify it away.
 
     @triton.jit
     def _halves(x):
@@ -386,6 +400,7 @@ def localize_cuda(
     dcp_rank: int,
     dcp_interleave: int = 1,
     strands: int | None = None,
+    max_ranks: int | None = None,
     tile_size: int | None = None,
     out: tuple[Tensor, Tensor] | None = None,
     workspace: Tensor | None = None,
@@ -393,16 +408,16 @@ def localize_cuda(
     """Slots of the selected tokens this rank stores, and how many there are.
 
     Takes contiguous int32 CUDA tensors and returns int32 ``(slots, counts)`` exactly as
-    :func:`silkern.localize_reference` does. Rows up to 4096 wide take one launch with
-    one program per row. Wider rows, or any row when ``tile_size`` is given, are counted,
-    scanned and scattered in tiles of ``tile_size`` columns, 1024 by default. That needs a
-    ``workspace``; see :func:`workspace_shape`. ``out`` and ``workspace`` are allocated
-    when omitted.
+    :func:`silkern.localize_reference` does. Rows up to 4096 wide take one launch, with one
+    program for each row, or for every four strands of it when rows are few. Wider rows, or any
+    row when ``tile_size`` is given, are counted, scanned and scattered in tiles of ``tile_size``
+    columns, 1024 by default. That needs a ``workspace``; see :func:`workspace_shape`. ``out``
+    and ``workspace`` are allocated when omitted.
     """
     torch = _load_torch()
     geometry = Geometry.of(
         block_size=block_size, dcp_size=dcp_size, dcp_rank=dcp_rank,
-        dcp_interleave=dcp_interleave, strands=strands,
+        dcp_interleave=dcp_interleave, strands=strands, max_ranks=max_ranks,
     )
     int32 = (torch.int32,)
     batch, width = _tensor(torch, "tokens", tokens, (None, None), int32)
@@ -420,13 +435,16 @@ def localize_cuda(
         counts=(batch, segments) if strands is not None else (batch,))
     constants = dict(
         BLOCK_SIZE=geometry.block_size, RANKS=geometry.dcp_size,
-        INTERLEAVE=geometry.dcp_interleave, SEGMENTS=segments,
+        INTERLEAVE=geometry.dcp_interleave, SEGMENTS=segments, SPLIT=geometry.split,
     )
     with torch.cuda.device(_same_device((*inputs, slots, counts))):
         if tile_size is None and width <= ROW_PROGRAM:
-            _localize_rows[(batch,)](
+            words = (segments + 3) // 4
+            programs = words if batch <= FEW_ROWS else 1
+            _localize_rows[(batch, programs)](
                 req_ids, block_table, tokens, slots, counts, width, requests, blocks, geometry.dcp_rank,
-                COLUMNS=triton.next_power_of_2(width), num_warps=8, **constants)
+                COLUMNS=triton.next_power_of_2(width), WORDS=words // programs, num_warps=8,
+                **constants)
             return slots, counts
         shape = workspace_shape(batch, width, segments, tile)
         tiles = (shape[1] - 1) // segments

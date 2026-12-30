@@ -29,10 +29,12 @@ def integer(name: str, value: object, low: int = 1, high: int = INT32_MAX) -> in
 class Geometry:
     """One rank's view of a paged KV cache that ``dcp_size`` ranks share.
 
-    Token ``t`` belongs to rank ``(t // dcp_interleave) % dcp_size``. ``strands``
-    divides the tokens further, into ``(t // dcp_interleave) % strands``. Because
-    ``dcp_size`` divides ``strands``, a strand never spans two ranks, and its
-    tokens are the same at every degree of parallelism.
+    Runs of ``dcp_interleave`` tokens are dealt out in turn: run ``i`` belongs to rank
+    ``i % dcp_size``. Strands divide the tokens further, first by ``i % max_ranks``. If
+    there are more strands than that, :attr:`split` of them share every run, and token
+    ``t`` belongs to number ``t % split``. Because ``dcp_size`` divides ``max_ranks``, a
+    strand never spans two ranks, and its tokens are the same at every degree of
+    parallelism.
     """
 
     block_size: int
@@ -40,11 +42,12 @@ class Geometry:
     dcp_rank: int
     dcp_interleave: int
     strands: int
+    max_ranks: int
 
     @classmethod
     def of(
         cls, *, block_size: int, dcp_size: int, dcp_rank: int,
-        dcp_interleave: int = 1, strands: int | None = None,
+        dcp_interleave: int = 1, strands: int | None = None, max_ranks: int | None = None,
     ) -> Geometry:
         block_size = integer("block_size", block_size)
         dcp_size = integer("dcp_size", dcp_size)
@@ -54,16 +57,34 @@ class Geometry:
         if block_size % dcp_interleave:
             raise SilkernError("block_size must be divisible by dcp_interleave")
         if strands is None:
-            strands = dcp_size
+            if max_ranks is not None:
+                raise SilkernError("max_ranks needs strands")
+            strands = max_ranks = dcp_size
         else:
             strands = integer("strands", strands, 1, MAX_STRANDS)
             if strands & (strands - 1) or strands % dcp_size:
                 raise SilkernError(
                     f"strands must be a power of two divisible by dcp_size={dcp_size}, got {strands}"
                 )
-        return cls(block_size, dcp_size, dcp_rank, dcp_interleave, strands)
+            max_ranks = strands if max_ranks is None else integer("max_ranks", max_ranks, 1, strands)
+            if strands % max_ranks or max_ranks % dcp_size:
+                raise SilkernError(
+                    f"max_ranks must divide strands={strands} and be divisible by "
+                    f"dcp_size={dcp_size}, got {max_ranks}"
+                )
+            if dcp_interleave % (strands // max_ranks):
+                raise SilkernError(
+                    f"{strands // max_ranks} strands cannot share a run of {dcp_interleave} tokens: "
+                    "dcp_interleave must be divisible by strands / max_ranks"
+                )
+        return cls(block_size, dcp_size, dcp_rank, dcp_interleave, strands, max_ranks)
 
     @property
     def segments(self) -> int:
         """Strands this rank owns, and so segments in each localized row."""
         return self.strands // self.dcp_size
+
+    @property
+    def split(self) -> int:
+        """Strands that share every run of ``dcp_interleave`` tokens."""
+        return self.strands // self.max_ranks

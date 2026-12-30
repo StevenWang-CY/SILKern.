@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from silkern import SilkernError, conformance, conformance_mlx, float32, verify
+from silkern.cuda import FEW_ROWS
 from silkern.reference import Partial
 from silkern.verify import MATRIX, Backend, Cell
 
@@ -142,6 +143,12 @@ def test_a_sweep_needs_cells() -> None:
     for cells in ([], [dict(width=1)]):
         with pytest.raises(SilkernError):
             verify.run(Backend(), cells)
+
+
+def test_the_matrix_has_few_and_many_rows() -> None:
+    """The CUDA backend has a way to localize each."""
+    batches = [cell.batch for cell in MATRIX]
+    assert min(batches) <= FEW_ROWS < max(batches)
 
 
 @pytest.mark.mlx

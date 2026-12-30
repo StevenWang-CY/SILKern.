@@ -36,6 +36,12 @@ assert attention(1) == attention(2) == attention(4) == attention(8)
 32 is the maximum and a good choice. It allows up to 32 ranks, and one GPU sums the strands in
 parallel.
 
+**If the cache is dealt out in runs of tokens**, such as `dcp_interleave=64`, pass `max_ranks=8` as
+well. Selectors tend to pick neighbors, which would all fall into one strand, and the longest strand
+decides how long a GPU takes. With `max_ranks=8`, four strands share every run, and up to 8 ranks
+still agree. Choose both once, like `strands`, and pass them on a single rank too: they decide which
+tokens a strand holds.
+
 The kernels compute no gradients. A trainer can use them wherever it recomputes what a sampler saw,
 but not in the pass it differentiates.
 
@@ -44,7 +50,7 @@ Call `localize` without `strands` if you only need slots for another attention k
 ## Apple silicon
 
 ```bash
-python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.0.0/silkern-3.0.0-py3-none-any.whl"
+python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.1.0/silkern-3.1.0-py3-none-any.whl"
 ```
 
 ```python
@@ -79,7 +85,7 @@ if mx.metal.is_available():
 ## NVIDIA
 
 ```bash
-python -m pip install "silkern[gpu] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.0.0/silkern-3.0.0-py3-none-any.whl"
+python -m pip install "silkern[gpu] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.1.0/silkern-3.1.0-py3-none-any.whl"
 ```
 
 Every function takes `out=`, the buffers to write into. A call that receives them allocates
@@ -208,6 +214,7 @@ found no backend.
 | Message | Cause |
 |---|---|
 | `strands must be a power of two divisible by dcp_size` | 3 ranks cannot share 32 strands; the number of ranks must be a power of two |
+| `strands cannot share a run` | A run of `dcp_interleave` tokens cannot be divided evenly by `strands / max_ranks`; raise `max_ranks` or leave it out |
 | `key_dim and value_dim of 32` | Dimensions are cut into 32 equal runs; pad smaller heads with zeros and pass their own `scale` |
 | `attention needs a Metal GPU stream` | A CPU stream was passed, or there is no Metal GPU |
 | `must be contiguous and resolved` | Call `.contiguous()` or `.resolve_neg()` before binding a CUDA tensor |

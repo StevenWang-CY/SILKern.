@@ -79,6 +79,7 @@ def localize_reference(
     dcp_rank: int,
     dcp_interleave: int = 1,
     strands: int | None = None,
+    max_ranks: int | None = None,
 ) -> tuple[list[list[int]], list]:
     """Slots of the selected tokens this rank stores, and how many there are.
 
@@ -89,11 +90,16 @@ def localize_reference(
     lengths. A token is dropped, not an error, when it is negative, belongs to
     another rank, names a request outside the table, or falls in a block that is
     beyond the table or has a negative entry.
+
+    ``max_ranks`` is the largest number of ranks that has to agree, by default as many
+    as there are strands. With a smaller one, several strands share every run of
+    ``dcp_interleave`` tokens, and neighbors fall into different strands.
     """
     geometry = Geometry.of(
         block_size=block_size, dcp_size=dcp_size, dcp_rank=dcp_rank,
-        dcp_interleave=dcp_interleave, strands=strands,
+        dcp_interleave=dcp_interleave, strands=strands, max_ranks=max_ranks,
     )
+    runs = geometry.segments // geometry.split
     table = _rows("block_table", block_table)
     selection = _rows("tokens", tokens)
     requests = _rows("req_ids", [req_ids])[0]
@@ -115,7 +121,7 @@ def localize_reference(
             block, offset = divmod(local, geometry.block_size)
             if owner == geometry.dcp_rank and block < len(blocks) and blocks[block] >= 0:
                 slot = blocks[block] * geometry.block_size + offset
-                segments[period % geometry.segments].append(slot)
+                segments[period % runs + token % geometry.split * runs].append(slot)
         kept = [slot for segment in segments for slot in segment]
         slots.append(kept + [-1] * (len(row) - len(kept)))
         counts.append([len(segment) for segment in segments] if strands is not None else len(kept))

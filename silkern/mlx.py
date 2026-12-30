@@ -32,7 +32,7 @@ _THREADGROUP_BYTES = 32768
 _ADDRESSABLE = 2**32
 
 _SIGNATURES = {
-    "localize": (["req_ids", "block_table", "tokens", "geometry"], ["slots", "counts"]),
+    "localize": (["req_ids", "block_table", "tokens", "rank"], ["slots", "counts"]),
     "attend": (
         ["queries", "keys", "values", "slots", "counts", "scale"],
         ["out_values", "out_weight", "out_peak"],
@@ -119,7 +119,11 @@ def _compose(mx: Any, s: Any, req_ids, block_table, tokens, g: Geometry) -> tupl
     slot = mx.add(mx.multiply(physical, g.block_size, stream=s),
                   mx.astype(offset, mx.int32, stream=s), stream=s)
     slot = mx.where(valid, slot, -1, stream=s)
-    segment = mx.remainder(period, g.segments, stream=s)
+    runs = g.segments // g.split
+    segment = mx.add(
+        mx.remainder(period, runs, stream=s),
+        mx.multiply(mx.remainder(token, g.split, stream=s), runs, stream=s), stream=s,
+    )
     # Distinct keys, so the sort is stable: by segment, then by column, dropped tokens last.
     key = mx.add(
         mx.multiply(mx.where(valid, segment, g.segments, stream=s), width, stream=s),
@@ -146,6 +150,7 @@ def localize_mlx(
     dcp_rank: int,
     dcp_interleave: int = 1,
     strands: int | None = None,
+    max_ranks: int | None = None,
     stream: StreamLike | None = None,
 ) -> tuple[mx.array, mx.array]:
     """Slots of the selected tokens this rank stores, and how many there are.
@@ -160,7 +165,7 @@ def localize_mlx(
     mx = _load_mlx()
     geometry = Geometry.of(
         block_size=block_size, dcp_size=dcp_size, dcp_rank=dcp_rank,
-        dcp_interleave=dcp_interleave, strands=strands,
+        dcp_interleave=dcp_interleave, strands=strands, max_ranks=max_ranks,
     )
     integers = (mx.int32, mx.uint32)
     (batch,) = _array(mx, "req_ids", req_ids, 1, integers)
@@ -175,11 +180,11 @@ def localize_mlx(
         mx.view(x, mx.int32, stream=target) for x in (req_ids, block_table, tokens))
     if metal:
         slots, counts = _kernel("localize")(
-            # Data, not code: another rank or block size compiles no other kernel.
-            inputs=[req_ids, block_table, tokens, mx.array([
-                geometry.block_size, geometry.dcp_size, geometry.dcp_rank, geometry.dcp_interleave,
-            ])],
-            template=[("ITEMS", math.ceil(width / 256)), ("SEGMENTS", geometry.segments)],
+            # The rank is data, so all ranks share one kernel. Dividing by a constant is faster.
+            inputs=[req_ids, block_table, tokens, mx.array(geometry.dcp_rank)],
+            template=[("ITEMS", math.ceil(width / 256)), ("SEGMENTS", geometry.segments),
+                      ("BLOCK_SIZE", geometry.block_size), ("RANKS", geometry.dcp_size),
+                      ("INTERLEAVE", geometry.dcp_interleave), ("SPLIT", geometry.split)],
             grid=(256, batch, 1), threadgroup=(256, 1, 1),
             output_shapes=[(batch, width), (batch, geometry.segments)],
             output_dtypes=[mx.int32, mx.int32], stream=target,

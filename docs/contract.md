@@ -17,6 +17,7 @@ reference's integers and the reference's 32 bits per value.
 | `dcp_size`, `dcp_rank` | | Number of ranks, and this one |
 | `dcp_interleave` | default 1 | Consecutive tokens a rank owns; divides `block_size` |
 | `strands` | default none | Power of two, at most 32, that `dcp_size` divides |
+| `max_ranks` | default `strands` | Largest number of ranks that must agree; divides `strands`, and `dcp_size` divides it |
 
 Arrays hold int32. MLX ones may also hold uint32, as `argsort` returns them.
 
@@ -34,10 +35,17 @@ entry is negative. Dropping is never an error, and the counts show it. Nothing c
 against the size of the cache: one past its end leads attention to read out of bounds.
 
 `slots` has the shape of `tokens`: survivors first, then `-1`. Without `strands` they keep the
-selector's order, and `counts` is `(batch,)`. With `strands`, position `t` belongs to strand
-`(t // dcp_interleave) % strands`. A rank stores `segments = strands // dcp_size` of them and puts
-one after the other: `t` is in segment `period % segments`, each segment keeps the selector's order,
-and `counts` is `(batch, segments)`. Repeated positions stay repeated.
+selector's order, and `counts` is `(batch,)`. With `strands`, `split = strands // max_ranks` of them
+share every run of `dcp_interleave` tokens, which `split` must divide, and position `t` belongs to
+
+```text
+strand = (t // dcp_interleave) % max_ranks + (t % split) * max_ranks
+```
+
+By default `split` is 1 and the strand is the number of the run modulo `strands`. A rank stores
+`segments = strands // dcp_size` strands and puts one after the other: strand `s` is segment
+`s // dcp_size` of rank `s % dcp_size`, each segment keeps the selector's order, and `counts` is
+`(batch, segments)`. Repeated positions stay repeated.
 
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-localize-narrow.svg">
@@ -98,10 +106,10 @@ merge, and before the final division.
 
 ## What is guaranteed
 
-With `strands`, `dcp_interleave`, the queries, the selection and the cached values held fixed,
-the output has the same bits
+With `strands`, `max_ranks`, `dcp_interleave`, the queries, the selection and the cached values held
+fixed, the output has the same bits
 
-- for every `dcp_size` that divides `strands`,
+- for every `dcp_size` that divides `max_ranks`,
 - for a row alone or in any batch, on every run, and for any number of parts,
 - on every backend that passes conformance on its device.
 
@@ -109,9 +117,9 @@ the output has the same bits
 selector orders it differently, sort each row first. Queries, keys and values must be finite; a NaN
 in a selected token still reaches the output. Slots must fit int32. Equality between Apple and other
 devices also needs every query, key and value to be zero or at least 2<sup>-20</sup> in magnitude,
-about 1e-6: then no result can be subnormal. In a float16 cache, smaller keys and values are
-harmless too.
+about 1e-6: then no result can be subnormal. With a bfloat16 cache 2<sup>-38</sup>, about 4e-12, is
+enough, and in a float16 cache smaller keys and values are harmless too.
 
-**Not covered.** Another value of `strands` or `dcp_interleave` is another reduction with
-other bits, and so is another library's attention kernel. The rest of the model is the
+**Not covered.** Another value of `strands`, `max_ranks` or `dcp_interleave` is another reduction
+with other bits, and so is another library's attention kernel. The rest of the model is the
 caller's: projections, the selector, collectives and sampling must be invariant on their own.

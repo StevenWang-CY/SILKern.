@@ -14,9 +14,10 @@ INT32_MAX = 2**31 - 1
 
 
 def _restated(req_ids, table, tokens, *, block_size, dcp_size, dcp_rank, dcp_interleave=1,
-              strands=None):
+              strands=None, max_ranks=None):
     """Sort instead of append: the same result from different code."""
     segments = (strands or dcp_size) // dcp_size
+    most = max_ranks or strands or dcp_size
     slots, counts = [], []
     for request, row in zip(req_ids, tokens, strict=True):
         kept = []
@@ -29,7 +30,8 @@ def _restated(req_ids, table, tokens, *, block_size, dcp_size, dcp_rank, dcp_int
             local = period * dcp_interleave + t % dcp_interleave
             if local // block_size < len(table[request]) and table[request][local // block_size] >= 0:
                 slot = table[request][local // block_size] * block_size + local % block_size
-                kept.append((period % segments, column, slot))
+                strand = t // dcp_interleave % most + t % (segments * dcp_size // most) * most
+                kept.append((strand // dcp_size, column, slot))
         kept.sort()
         slots.append([slot for *_, slot in kept] + [-1] * (len(row) - len(kept)))
         lengths = [sum(s == segment for s, *_ in kept) for segment in range(segments)]
@@ -57,10 +59,12 @@ def test_worked_example() -> None:
 def test_random_geometries(backend) -> None:
     rng = random.Random(7)
     for _ in range(CASES):
-        interleave = rng.choice((1, 1, 2, 3, 4))
+        split = rng.choice((1, 2, 4, 8))  # Strands that share a run of tokens.
+        interleave = split * rng.choice((1, 1, 2, 3))
         block_size = interleave * rng.choice((1, 2, 5, 8, 16))
         dcp_size = rng.choice((1, 2, 3, 4, 7, 8))
-        strands = rng.choice([None] + [s for s in (1, 2, 4, 8, 16, 32) if s % dcp_size == 0])
+        strands = rng.choice([None] + [s for s in (1, 2, 4, 8, 16, 32) if s % (dcp_size * split) == 0])
+        max_ranks = strands and strands // split
         requests, blocks = rng.randint(1, 4), rng.randint(1, 40)
         limit = block_size * blocks * dcp_size
         batch, width = rng.randint(1, 4), rng.choice((1, 2, 31, 32, 33, 255, 256, 257, 700))
@@ -71,7 +75,7 @@ def test_random_geometries(backend) -> None:
             [[rng.randrange(-block_size, limit + block_size) for _ in range(width)]
              for _ in range(batch)],
             block_size=block_size, dcp_size=dcp_size, dcp_rank=rng.randrange(dcp_size),
-            dcp_interleave=interleave, strands=strands,
+            dcp_interleave=interleave, strands=strands, max_ranks=max_ranks,
         )
 
 
@@ -98,24 +102,31 @@ def test_int32_limits(backend, geometry, table, tokens) -> None:
     _check(backend, [0], table, [tokens], **geometry)
 
 
-def test_ranks_partition_the_selection_and_strands_ignore_the_degree() -> None:
+@pytest.mark.parametrize("geometry, degrees, strand", [
+    (dict(strands=16), (1, 2, 4, 8, 16), lambda t: t % 16),
+    (dict(strands=16, dcp_interleave=8), (1, 2, 4, 8, 16), lambda t: t // 8 % 16),
+    (dict(strands=16, dcp_interleave=8, max_ranks=4), (1, 2, 4), lambda t: t // 8 % 4 + t % 4 * 4),
+], ids=["tokens dealt", "blocks dealt", "four strands to a block"])
+def test_ranks_partition_the_selection_and_strands_ignore_the_degree(geometry, degrees, strand) -> None:
     rng = random.Random(3)
     tokens = [[rng.randrange(1024) for _ in range(200)]]
-    identity = dict(block_size=8, strands=16)
+    run = geometry.get("dcp_interleave", 1)
     by_strand = {}
-    for degree in (1, 2, 4, 8, 16):
+    for degree in degrees:
         found = {}
         for rank in range(degree):
             (row,), (counts,) = localize_reference(
-                [0], [list(range(128))], tokens, dcp_size=degree, dcp_rank=rank, **identity)
+                [0], [list(range(128))], tokens, block_size=8, dcp_size=degree, dcp_rank=rank,
+                **geometry)
             start = 0
             for segment, count in enumerate(counts):
                 # With an identity block table a slot is the token's local position.
                 found[rank + degree * segment] = [
-                    slot * degree + rank for slot in row[start : start + count]]
+                    (slot // run * degree + rank) * run + slot % run
+                    for slot in row[start : start + count]]
                 start += count
         assert found == (by_strand := by_strand or found)
-    assert {s: [t for t in tokens[0] if t % 16 == s] for s in range(16)} == by_strand
+    assert {s: [t for t in tokens[0] if strand(t) == s] for s in range(16)} == by_strand
 
 
 @pytest.mark.parametrize("change, message", [
@@ -124,6 +135,9 @@ def test_ranks_partition_the_selection_and_strands_ignore_the_degree() -> None:
     (dict(dcp_size=2**20, dcp_interleave=2**12, block_size=2**12), "dcp_size \\* dcp_interleave"),
     (dict(dcp_interleave=3), "divisible"), (dict(strands=6), "power of two"),
     (dict(strands=1), "power of two"), (dict(strands=64), "strands"),
+    (dict(max_ranks=2), "needs strands"), (dict(strands=8, max_ranks=1), "max_ranks"),
+    (dict(strands=8, max_ranks=3), "max_ranks"), (dict(strands=8, max_ranks=16), "max_ranks"),
+    (dict(strands=8, max_ranks=4), "2 strands cannot share a run of 1 tokens"),
 ])
 def test_bad_geometry_is_named(backend, change, message) -> None:
     arrays = [backend.array(x) for x in ([0], [[1]], [[0]])]

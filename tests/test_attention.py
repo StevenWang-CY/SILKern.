@@ -15,14 +15,14 @@ from silkern.verify import MATRIX, Backend, Cell, Fixture, _same
 def _attend(backend, fixture, degree, *, strands="cell", **options):
     """One partial per rank for a fixture split over ``degree`` ranks."""
     cell = fixture.cell
+    geometry = cell.geometry if strands == "cell" else dict(
+        cell.geometry, strands=strands, max_ranks=None)
     partials = []
     for rank in range(degree):
         table, keys, values = fixture.split(degree, rank)
         slots, counts = backend.localize(
             *(backend.array(x) for x in (fixture.req_ids, table, fixture.tokens)),
-            block_size=cell.block_size, dcp_size=degree, dcp_rank=rank,
-            dcp_interleave=cell.interleave,
-            strands=cell.strands if strands == "cell" else strands,
+            dcp_size=degree, dcp_rank=rank, **geometry,
         )
         partials.append(backend.attend(
             backend.array(fixture.queries, "float32"), backend.array(keys, cell.dtype),
