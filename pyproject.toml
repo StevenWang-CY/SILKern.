@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "silkern"
-version = "3.0.0"
+version = "3.1.0"
 description = "Sparse-attention kernels with bit-identical output, however many GPUs share the KV cache"
 # Links in an index description must be absolute, so it is not the README.
 readme = "docs/package-description.md"

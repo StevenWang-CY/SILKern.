@@ -25,20 +25,26 @@ order on every call. A prefix sum fixes this, and vLLM now uses one for all comm
 
 **The grouping across ranks.** *D* ranks make *D* sums, so a different *D* groups the tokens
 differently. In vLLM's own test with dense attention, reruns on the same number of ranks agree to
-the bit, while log-probabilities on one and two ranks differ by 0.05 on average
-[[3]](#references). This matters whenever deployments of different size must agree, for example
-when one samples text and another recomputes its probabilities.
+the bit, while log-probabilities on one and two ranks differ by 0.05 on average, weighted by
+probability [[3]](#references). This matters whenever deployments of different size must agree, for
+example when one samples text and another recomputes its probabilities.
 
 ## Method
 
-**Strands.** Token *t* belongs to strand *t* mod 32. The number of ranks divides 32, so a strand
-is stored on one rank whatever that number is. Each strand is summed in the selector's order.
+**Strands.** Token *t* belongs to strand *t* mod 32. The number of ranks divides 32, so a strand is
+stored on one rank whatever that number is. Each strand is summed in the selector's order. Engines
+also deal out runs of 64 tokens, and *t* is then the number of a run. Selectors pick neighbors, so
+some strands become longer than others. If at most 8 ranks have to agree, four strands can [share
+each run](contract.md#localize), which evens them out. In ten selections of 2048 tokens that
+Qwen4-35B-A3B made in a text of 11,051, the longest strand held 2.1 times the tokens of an average
+one. With four strands to a run it held 1.2 times as many.
 
 **Folding in half.** Of *n* partial results, number *i* joins number *i* + *n*/2, and so on until
 one is left. The strands of a rank are congruent modulo *D*, which makes them exactly the leaves
 of one subtree. A rank therefore folds its own strands and sends a single partial result, and the
 last levels of the tree join the ranks. Zhang et al. align subtrees with tensor-parallel ranks in
-the same way [[4]](#references).
+the same way [[4]](#references), and MLX's kernel for dense attention also deals the keys to 32 SIMD
+groups in turn [[5]](#references).
 
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-fold-narrow.svg">
@@ -50,10 +56,11 @@ the same way [[4]](#references).
 **Arithmetic.** The same tree gives the same bits only if every node computes the same function on
 every device. All arithmetic is float32 add, multiply, fused multiply-add and divide, rounded to
 nearest. No product feeds a separate addition, so a compiler has nothing to fuse. On CUDA a chain of
-additions is written as fused multiply-adds by one, because LLVM's vectorizer, which Triton runs,
-can reorder plain ones. The exponential is a polynomial of fused multiply-adds, because math
-libraries differ between devices. A [reference](../silkern/reference.py) in plain Python defines
-every operation, and a backend is correct when it returns the same bits.
+additions is written as fused multiply-adds by one, because the LLVM snapshot in Triton 3.8 can
+reorder plain ones. LLVM 23.1 and Triton 3.9 keep their order. The exponential is a polynomial of
+fused multiply-adds, because math libraries differ between devices. A
+[reference](../silkern/reference.py) in plain Python defines every operation, and a backend is
+correct when it returns the same bits.
 
 **Communication.** A rank sends one value per channel and two more per head, as many as without
 strands. They are float32, twice the size of a bfloat16 partial result, because rounding them on
@@ -120,14 +127,14 @@ Microseconds per layer, gathering first → SILKern:
 
 | Model | Queries | Apple M5 Max | NVIDIA T4 |
 |---|---:|---:|---:|
-| Qwen3-1.7B | 1 | 69 → 47 | 168 → 63 |
-| Qwen3-1.7B | 8 | 756 → 186 | 865 → 336 |
-| Qwen3-8B | 1 | 76 → 54 | 179 → 65 |
-| Qwen3-8B | 8 | 753 → 200 | 868 → 370 |
-| Qwen2.5-7B | 1 | 51 → 44 | 138 → 52 |
-| Qwen2.5-7B | 8 | 401 → 153 | 479 → 242 |
-| DeepSeek-V3.2 | 1 | 81 → 180 | 86 → 324 |
-| DeepSeek-V3.2 | 8 | 368 → 1494 | 578 → 2996 |
+| Qwen3-1.7B | 1 | 60 → 38 | 169 → 49 |
+| Qwen3-1.7B | 8 | 658 → 147 | 866 → 321 |
+| Qwen3-8B | 1 | 72 → 50 | 179 → 53 |
+| Qwen3-8B | 8 | 737 → 190 | 867 → 352 |
+| Qwen2.5-7B | 1 | 47 → 40 | 139 → 40 |
+| Qwen2.5-7B | 8 | 404 → 142 | 475 → 217 |
+| DeepSeek-V3.2 | 1 | 65 → 169 | 86 → 308 |
+| DeepSeek-V3.2 | 8 | 293 → 1315 | 569 → 2877 |
 
 The caches are in float16, each on one rank. The times are the fastest of many evaluations, and for
 gathering the faster of the two versions in the records. On Apple silicon they are what one more
@@ -137,13 +144,15 @@ On CUDA they are one replay of a captured graph.
 ## Related work
 
 For dense attention, others already get identical bits on any number of ranks: Unimatch adds 64-bit
-integers [[5]](#references), CertiSum merges exact sums of MXFP4 products [[6]](#references), and
-fleet-invariant-ops fixes the KV pages and their order [[7]](#references). For sparse attention,
-Megatron-LM gathers all keys and values on every rank [[8]](#references). As of December 2026 we
-know of no other kernels that do this for top-k sparse attention over a KV cache that stays split.
+integers [[6]](#references), CertiSum merges exact sums of MXFP4 products [[7]](#references), and
+fleet-invariant-ops fixes the KV pages and their order [[8]](#references). For sparse attention,
+Megatron-LM gathers all keys and values on every rank [[9]](#references). IsoExec cuts the selection
+at fixed offsets, so one piece holds tokens of several ranks [[10]](#references). As of December 2026
+we know of no other kernels that do this for top-k sparse attention without moving keys or values.
+CertK makes the selection itself exact over a split cache [[11]](#references).
 Thinking Machines traces most nondeterminism in LLM serving to kernels whose result depends on the
-batch [[9]](#references); SILKern's does not. SamePath gets equal bits from NVIDIA and AMD GPUs by
-fixing every operation and its order [[10]](#references).
+batch [[12]](#references); SILKern's does not. SamePath gets equal bits from NVIDIA and AMD GPUs by
+fixing every operation and its order [[13]](#references).
 
 ## Limits
 
@@ -168,9 +177,12 @@ fixing every operation and its order [[10]](#references).
 2. vLLM. Pull requests [#50365](https://github.com/vllm-project/vllm/pull/50365) and [#57458](https://github.com/vllm-project/vllm/pull/57458), 2026.
 3. vLLM. Pull request [#77428](https://github.com/vllm-project/vllm/pull/77428), 2026.
 4. Zhang et al. Deterministic Inference across Tensor Parallel Sizes That Eliminates Training-Inference Mismatch. [ICML 2026](https://proceedings.mlr.press/v306/zhang26ag.html).
-5. Zhu et al. Different Parallelism, Same Bits: Bitwise-Consistent LLM Reinforcement Learning with Unimatch. [arXiv:2611.37869](https://arxiv.org/abs/2611.37869), 2026.
-6. Rhyner et al. CertiSum: Bitwise-Identical MXFP4 Training Across Platforms and Parallelism Layouts. [arXiv:2611.21584](https://arxiv.org/abs/2611.21584), 2026.
-7. Herbert. [fleet-invariant-ops](https://github.com/pherber3/fleet-invariant-ops), 2026.
-8. Megatron-LM. Pull request [#10172](https://github.com/NVIDIA/Megatron-LM/pull/10172), 2026.
-9. He and Thinking Machines Lab. [Defeating Nondeterminism in LLM Inference](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/), 2025.
-10. Wang et al. SamePath: Full-Stack Deterministic LLM Inference Across GPU Generations and Vendors. [arXiv:2612.11575](https://arxiv.org/abs/2612.11575), 2026.
+5. MLX. [`sdpa_vector`](https://github.com/ml-explore/mlx/blob/v0.33.0/mlx/backend/metal/kernels/sdpa_vector.h), 2024.
+6. Zhu et al. Different Parallelism, Same Bits: Bitwise-Consistent LLM Reinforcement Learning with Unimatch. [arXiv:2611.37869](https://arxiv.org/abs/2611.37869), 2026.
+7. Rhyner et al. CertiSum: Bitwise-Identical MXFP4 Training Across Platforms and Parallelism Layouts. [arXiv:2611.21584](https://arxiv.org/abs/2611.21584), 2026.
+8. Herbert. [fleet-invariant-ops](https://github.com/pherber3/fleet-invariant-ops), 2026.
+9. Megatron-LM. Pull request [#10172](https://github.com/NVIDIA/Megatron-LM/pull/10172), 2026.
+10. Jiang et al. IsoExec: Eliminating Training-Inference Mismatch in LLM Reinforcement Learning Systems. [arXiv:2612.27534](https://arxiv.org/abs/2612.27534), 2026.
+11. Zhao. CertK: Distributed Certified Indexing for Sharded Sparse Attention in Long-Context Language Models. [arXiv:2612.31652](https://arxiv.org/abs/2612.31652), 2026.
+12. He and Thinking Machines Lab. [Defeating Nondeterminism in LLM Inference](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/), 2025.
+13. Wang et al. SamePath: Full-Stack Deterministic LLM Inference Across GPU Generations and Vendors. [arXiv:2612.11575](https://arxiv.org/abs/2612.11575), 2026.

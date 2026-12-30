@@ -1,5 +1,25 @@
 # Changelog
 
+## 3.1.0 — 2026-12-30
+
+On one rank and for up to 8 queries, localizing 2048 tokens into 32 strands takes a third less time
+on an M5 Max and half the time on a T4. All results keep their bits.
+
+### Added
+
+- `max_ranks=` for `localize`. Where a cache is dealt out in runs of tokens, several strands can
+  share each run. Neighboring tokens then fall into different strands, which evens out their lengths.
+
+### Changed
+
+- `localize_cuda` runs a program for every four strands of a row when there are at most 16 rows,
+  where one program used to take all strands one after another. With more rows it still does.
+- `localize_mlx` finds the tokens that share a strand with ballots of a SIMD group, where every
+  thread used to keep a counter for each strand. Its kernel is compiled for one block size, number
+  of ranks and interleave, which turns divisions into shifts. All ranks still share it.
+- The [report](docs/report.md) names the LLVM version that reorders additions, and cites MLX's dense
+  kernel, IsoExec and CertK.
+
 ## 3.0.0 — 2026-12-27
 
 SILKern now computes the attention, not only the addresses. Its output has the same bits on 1, 2, 4,

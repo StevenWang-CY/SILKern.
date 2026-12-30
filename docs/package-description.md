@@ -8,14 +8,14 @@ and its last bits depend on that number. SILKern divides the selected tokens int
 never span two ranks, and always adds their sums along the same tree.
 
 ```bash
-python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.0.0/silkern-3.0.0-py3-none-any.whl"
+python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.1.0/silkern-3.1.0-py3-none-any.whl"
 ```
 
 Use `silkern[mlx]` on Apple silicon and `silkern[gpu]` on CUDA. Plain `silkern` has no
 dependencies and contains the reference implementation.
 
-[Quickstart](https://github.com/StevenWang-CY/SILKern./blob/v3.0.0/README.md)
-· [Report](https://github.com/StevenWang-CY/SILKern./blob/v3.0.0/docs/report.md)
-· [Guide](https://github.com/StevenWang-CY/SILKern./blob/v3.0.0/docs/guide.md)
-· [Contract](https://github.com/StevenWang-CY/SILKern./blob/v3.0.0/docs/contract.md)
-· [Changelog](https://github.com/StevenWang-CY/SILKern./blob/v3.0.0/CHANGELOG.md)
+[Quickstart](https://github.com/StevenWang-CY/SILKern./blob/v3.1.0/README.md)
+· [Report](https://github.com/StevenWang-CY/SILKern./blob/v3.1.0/docs/report.md)
+· [Guide](https://github.com/StevenWang-CY/SILKern./blob/v3.1.0/docs/guide.md)
+· [Contract](https://github.com/StevenWang-CY/SILKern./blob/v3.1.0/docs/contract.md)
+· [Changelog](https://github.com/StevenWang-CY/SILKern./blob/v3.1.0/CHANGELOG.md)

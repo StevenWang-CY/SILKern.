@@ -58,7 +58,7 @@ tokens. With SILKern none does.
 **It reads the cache in place.** In MLX or PyTorch, the selected keys and values are usually
 gathered into a buffer first. Without that copy, a layer is faster for the attention shapes of three
 Qwen models. In DeepSeek-V3.2, the one model here that selects tokens this way itself, 128 heads
-share one small copy, and SILKern takes two to five times as long.
+share one small copy, and SILKern takes three to five times as long.
 
 <picture>
   <source media="(max-width: 767px)" srcset="assets/fig-cost-narrow.svg">
@@ -70,7 +70,7 @@ The [report](docs/report.md) explains the method, the measurements and their lim
 ## Install
 
 ```bash
-python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.0.0/silkern-3.0.0-py3-none-any.whl"
+python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.1.0/silkern-3.1.0-py3-none-any.whl"
 ```
 
 `silkern[mlx]` is for Apple silicon and `silkern[gpu]` for CUDA, with PyTorch and Triton. Plain
@@ -132,7 +132,7 @@ number of ranks is a power of two up to 32. The [contract](docs/contract.md) sta
   title   = {SILKern: sparse attention with the same bits, however many GPUs share the KV cache},
   author  = {{The SILKern Authors}},
   year    = {2026},
-  version = {3.0.0},
+  version = {3.1.0},
   license = {Apache-2.0},
   url     = {https://github.com/StevenWang-CY/SILKern.}
 }
