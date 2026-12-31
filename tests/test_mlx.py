@@ -161,6 +161,12 @@ def test_a_launch_is_divided_by_its_size(monkeypatch) -> None:
         (8, 2, 1), (1, 1, 1)]
 
 
+def test_six_heads_go_two_at_a_time_and_seven_go_four(monkeypatch) -> None:
+    """Heads that do not come out even are computed more than once: three of six, or one of seven."""
+    assert [_divided(monkeypatch, 8, members, 32)[1] for members in (4, 5, 6, 7, 8, 9, 12)] == [
+        4, 2, 2, 4, 4, 4, 4]
+
+
 @pytest.mark.parametrize("gpu", [(17, "s"), (13, "s"), (14, "g"), (0, "")], ids=str)
 @pytest.mark.parametrize("channels", [32, 128, 512, 1024, 2048, 8160])
 def test_parts_that_one_batch_accepts_suit_every_batch(monkeypatch, gpu, channels) -> None:

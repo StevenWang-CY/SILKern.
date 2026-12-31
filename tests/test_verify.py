@@ -97,7 +97,10 @@ class HeavyTail(Backend):
     """Gets small weights wrong: logits have to differ by a lot to show it."""
 
     def attend(self, *arrays, **options):
-        with patch("silkern.reference.exp", lambda x: 1.0 if -40 < x < -24 else float32.exp(x)):
+        def power(n):
+            return 1.0 if -58 < n < -35 else float32.power_of_two(n)
+
+        with patch("silkern.reference.power_of_two", power):
             return super().attend(*arrays, **options)
 
 
@@ -141,15 +144,15 @@ class FourAtOnce(Backend):
         return partial._replace(weight=[[[2 * w for w in row] for row in part] for part in partial.weight])
 
 
-class TensorCores(Backend):
-    """Matrix products that add the weights exactly as the reference does."""
+class OneKind(Backend):
+    """With ``portable=False``, too, every bit is the reference's."""
 
     def divisions(self, cell, segments):
-        return [dict(tensor_cores=True)]
+        return [dict(portable=False)]
 
-    def attend(self, *arrays, tensor_cores=False):
+    def attend(self, *arrays, portable=True):
         partial = super().attend(*arrays)
-        if not tensor_cores:
+        if portable:
             return partial
         change = self.change(len(partial.weight))
         return partial._replace(
@@ -159,14 +162,14 @@ class TensorCores(Backend):
         return 1.0
 
 
-class RanksShow(TensorCores):
+class RanksShow(OneKind):
     """The sum of the weights follows the number of threads, and that the number of ranks."""
 
     def change(self, segments):
         return 1 + segments * 2**-20
 
 
-class FarOff(TensorCores):
+class FarOff(OneKind):
     """The same bits everywhere, but the wrong ones."""
 
     def change(self, segments):
@@ -181,9 +184,9 @@ class FarOff(TensorCores):
     (ManyHeads, {"attention"}),
     (ForgetsWhatFollows, {"attention"}),
     (FourAtOnce, {"divided"}),
-    (TensorCores, set()),
-    (RanksShow, {"tensor_cores"}),
-    (FarOff, {"tensor_cores"}),
+    (OneKind, set()),
+    (RanksShow, {"one_kind"}),
+    (FarOff, {"one_kind"}),
     (Shuffled, {"localize", "attention", "degrees", "repeat"}),
     (OneStrandPerRank, {"attention", "degrees"}),
     (NeighboursFirst, {"attention", "degrees", "folded"}),
@@ -221,6 +224,8 @@ def test_the_matrix_has_few_and_many_rows_and_heads() -> None:
     assert {min(cell.heads // cell.groups, 8) for cell in MATRIX} >= {1, 2, 4, 8}
     crowded = [cell for cell in MATRIX if cell.heads // cell.groups >= 8]
     assert {(c.key_dim >= 256, c.value_dim >= 256) for c in crowded} == {(False, False), (True, True)}
+    long = [c for c in crowded if c.width > 48 * c.strands]  # A chain of tensor cores takes 16 of every 32.
+    assert {(c.key_dim >= 256, c.dtype) for c in long} == {(False, "float16"), (True, "bfloat16")}
 
 
 @pytest.mark.mlx

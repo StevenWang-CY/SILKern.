@@ -65,12 +65,18 @@ fused multiply-adds, because math libraries differ between devices. A
 [reference](../silkern/reference.py) in plain Python defines every operation, and a backend is
 correct when it returns the same bits.
 
-**Tensor cores.** GPUs of one kind compute the same function anyway, so the tree is all they need. With
-`tensor_cores=True`, an NVIDIA GPU takes logits and weighted values from matrix products of sixteen heads
-and sixteen tokens, with queries and weights in the 16 bits of the cache. The output has the same bits on
-any number of ranks, however the work is divided. They are not the reference's bits, because NVIDIA does
-not document how tensor cores round, and GPUs of another kind may return others. GPUs before Ampere, such
-as the T4, are faster with SILKern's own arithmetic.
+**Powers of two.** A partial result is relative to its largest weight, or a sum could overflow. When two
+of them join, the one with the smaller weights is scaled to the other. SILKern measures all partial results
+in powers of two instead. Scaling then changes only an exponent: it rounds nothing, and it takes no
+exponential.
+
+**GPUs of one kind** compute the same function anyway, so the tree is all they need. With
+`portable=False`, a kernel uses what its GPU does best. An NVIDIA GPU takes logits and weighted values
+from matrix products of sixteen heads and sixteen tokens on its tensor cores, with queries and weights in
+the 16 bits of the cache. An Apple GPU computes the exponentials with an instruction of its own. The output
+has the same bits on any number of ranks, however the work is divided. They are not the reference's bits,
+because no vendor documents how these operations round, and GPUs of another kind may return others. GPUs
+before Ampere, such as the T4, are faster without this option.
 
 **Communication.** A rank sends one value per channel and two more per head, as many as without
 strands. They are float32, twice the size of a bfloat16 partial result, because rounding them on
@@ -83,7 +89,7 @@ the wire would make the output depend on the number of ranks again.
   <img src="../assets/fig-system.svg" width="100%" alt="A query on two ranks. A selector gives both ranks the same row of tokens. Each rank localizes the tokens it stores, attends to them in its own cache, gets one partial result per strand and folds them into one. Combine joins the partial results of both ranks into the output.">
 </picture>
 
-<p align="center"><em>Colors are strands. P is a rank's block table, s the slots of its tokens, and n their number per strand. A partial result is the largest logit m, the weighted sum N of the values, and the sum Z of the weights.</em></p>
+<p align="center"><em>Colors are strands. P is a rank's block table, s the slots of its tokens, and n their number per strand. A partial result is the weighted sum N of the values, the sum Z of the weights, and the power of two m that both are relative to. exp2(x) is 2<sup>x</sup>.</em></p>
 
 **Localize** maps each selected position to its [slot](contract.md#localize) in the rank's paged
 cache, or drops it, and groups the slots by strand. A prefix sum over the counts of each strand gives
@@ -91,7 +97,7 @@ every slot its place.
 
 **Attend** reads keys and values where they are. Gathering first moves them three times: read from
 the cache, written to a buffer, read again. A unit of work is a SIMD group on Metal and a program on
-CUDA. It takes [eight tokens at a time](contract.md#attend) and scales them against a running maximum,
+CUDA. It takes [eight tokens at a time](contract.md#attend) and weighs them against the largest so far,
 so one pass is enough. Heads that share keys and values share the reads too, up to four at a time on
 Metal and up to eight on CUDA. More would not fit in registers. In a launch that is too small to fill
 the GPU, fewer heads share, because each of them is then done sooner.
@@ -107,8 +113,8 @@ lanes, where 32 separate folds would take 160.
 **Identical bits.** The [conformance suite](../silkern/verify.py) covers thirteen geometries, with 1
 to 16384 selected tokens, three data types and up to 32 ranks, each with block tables of its own.
 Every slot that holds no token is NaN, so a wrong address cannot pass. An Apple M5 Max, an NVIDIA T4
-and an NVIDIA L4 return the reference's bits in every case, however the work is divided. With tensor
-cores, each of the two NVIDIA GPUs returns the same bits on any number of ranks. On Apple silicon,
+and an NVIDIA L4 return the reference's bits in every case, however the work is divided. With
+`portable=False`, each of the three returns the same bits on any number of ranks. On Apple silicon,
 [separate processes](guide.md#several-ranks) that gather their partial results through a collective also
 agree to the bit.
 
@@ -127,30 +133,31 @@ fastest decoding step takes at most 10 % longer.
 buffer and to call MLX's or PyTorch's attention on it. The figure compares SILKern with the copy and
 the call that MLX LM makes when it decodes with Qwen4, for one layer, from the selected positions to
 the output, and for the attention shapes of six released models. The first three of them select tokens
-themselves. Every query selects 2048 of the 32768 tokens in its cache. On the L4, the figure shows
-SILKern on tensor cores.
+themselves. Every query selects 2048 of the 32768 tokens in its cache. The figure shows SILKern with
+`portable=False`.
 
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-cost-narrow.svg">
   <img src="../assets/fig-cost.svg" width="100%" alt="Speed of one sparse-attention layer against gathering the keys and values first, for the attention shapes of six models on an Apple M5 Max and on the tensor cores of an NVIDIA L4. SILKern is faster for all of them.">
 </picture>
 
-Microseconds per layer, gathering first → SILKern. The last column is SILKern without tensor cores:
+Microseconds per layer, gathering first → SILKern. Next to them stands SILKern by default, whose bits are
+those of any GPU:
 
-| Model | Queries | Apple M5 Max | NVIDIA L4 | L4, own arithmetic |
-|---|---:|---:|---:|---:|
-| Qwen4-35B-A3B | 1 | … → … | … → … | … |
-| Qwen4-35B-A3B | 8 | … → … | … → … | … |
-| Qwen3.8-Flash-Next | 1 | … → … | … → … | … |
-| Qwen3.8-Flash-Next | 8 | … → … | … → … | … |
-| Naive-N0.5-Flash | 1 | … → … | … → … | … |
-| Naive-N0.5-Flash | 8 | … → … | … → … | … |
-| Qwen3-1.7B | 1 | … → … | … → … | … |
-| Qwen3-1.7B | 8 | … → … | … → … | … |
-| Qwen3-8B | 1 | … → … | … → … | … |
-| Qwen3-8B | 8 | … → … | … → … | … |
-| Llama-3.3-70B | 1 | … → … | … → … | … |
-| Llama-3.3-70B | 8 | … → … | … → … | … |
+| Model | Queries | Apple M5 Max | portable | NVIDIA L4 | portable |
+|---|---:|---:|---:|---:|---:|
+| Qwen4-35B-A3B | 1 | … → … | … | … → … | … |
+| Qwen4-35B-A3B | 8 | … → … | … | … → … | … |
+| Qwen3.8-Flash-Next | 1 | … → … | … | … → … | … |
+| Qwen3.8-Flash-Next | 8 | … → … | … | … → … | … |
+| Naive-N0.5-Flash | 1 | … → … | … | … → … | … |
+| Naive-N0.5-Flash | 8 | … → … | … | … → … | … |
+| Qwen3-1.7B | 1 | … → … | … | … → … | … |
+| Qwen3-1.7B | 8 | … → … | … | … → … | … |
+| Qwen3-8B | 1 | … → … | … | … → … | … |
+| Qwen3-8B | 8 | … → … | … | … → … | … |
+| Llama-3.3-70B | 1 | … → … | … | … → … | … |
+| Llama-3.3-70B | 8 | … → … | … | … → … | … |
 
 Every layer reads a cache of its own, as in a model, so keys and values come from memory and not from the
 GPU's own cache. They are in float16 on the M5 Max and in bfloat16 on the L4, all on one rank. A time is
@@ -158,8 +165,8 @@ what one more layer adds to a sequence of them on Apple silicon, and a layer's s
 on CUDA. The table has the median, and half of the evaluations lie within … % of it on the M5 Max and
 within … % on the L4.
 
-On the L4, SILKern's own arithmetic takes up to … % longer than tensor cores, and is … to … times as fast
-as gathering first. It returns the bits of an Apple GPU.
+By default, SILKern takes up to … % longer on the M5 Max and up to … % on the L4. It is still … to … times
+as fast as gathering first, and both GPUs return the same bits.
 
 MLX LM's call has one query for every head. It can be faster to pass the heads that share a key as the
 queries of one head. This gains most for Naive-N0.5-Flash with 8 queries, where SILKern's lead shrinks

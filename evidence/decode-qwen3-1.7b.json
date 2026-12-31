@@ -395,7 +395,7 @@
     64,
     64
    ],
-   "fastest_step_s": 0.02924158301902935
+   "fastest_step_s": 0.02908637496875599
   },
   "strands/2": {
    "identical_after_step": [
@@ -784,7 +784,7 @@
     64,
     64
    ],
-   "fastest_step_s": 0.02981308300513774
+   "fastest_step_s": 0.029299542016815394
   },
   "strands/4": {
    "identical_after_step": [
@@ -1173,7 +1173,7 @@
     64,
     64
    ],
-   "fastest_step_s": 0.03105758299352601
+   "fastest_step_s": 0.030386041034944355
   },
   "strands/8": {
    "identical_after_step": [
@@ -1562,7 +1562,7 @@
     64,
     64
    ],
-   "fastest_step_s": 0.03086191596230492
+   "fastest_step_s": 0.03072037495439872
   },
   "per-rank/1": {
    "identical_after_step": [
@@ -1951,7 +1951,7 @@
     64,
     64
    ],
-   "fastest_step_s": 0.027377334015909582
+   "fastest_step_s": 0.026986291981302202
   },
   "per-rank/2": {
    "identical_after_step": [
@@ -2340,7 +2340,7 @@
     7,
     6
    ],
-   "fastest_step_s": 0.027570458012633026
+   "fastest_step_s": 0.02705620799679309
   },
   "per-rank/4": {
    "identical_after_step": [
@@ -2729,7 +2729,7 @@
     5,
     5
    ],
-   "fastest_step_s": 0.02813387499190867
+   "fastest_step_s": 0.027295541018247604
   },
   "per-rank/8": {
    "identical_after_step": [
@@ -3118,7 +3118,7 @@
     3,
     3
    ],
-   "fastest_step_s": 0.029364541987888515
+   "fastest_step_s": 0.02882524998858571
   }
  }
 }

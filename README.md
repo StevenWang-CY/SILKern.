@@ -44,7 +44,7 @@ rank folds its sums into one partial result and sends it, and `combine` joins th
   <img src="assets/fig-system.svg" width="100%" alt="A query on two ranks. A selector gives both ranks the same row of tokens. Each rank localizes the tokens it stores, attends to them in its own cache, gets one partial result per strand and folds them into one. Combine joins the partial results of both ranks into the output.">
 </picture>
 
-<p align="center"><em>Colors are strands. P is a rank's block table, s the slots of its tokens, and n their number per strand. A partial result is the largest logit m, the weighted sum N of the values, and the sum Z of the weights.</em></p>
+<p align="center"><em>Colors are strands. P is a rank's block table, s the slots of its tokens, and n their number per strand. A partial result is the weighted sum N of the values, the sum Z of the weights, and the power of two m that both are relative to. exp2(x) is 2<sup>x</sup>.</em></p>
 
 ## Results
 
@@ -69,10 +69,10 @@ gathering [can be faster](docs/report.md#limits).
   <img src="assets/fig-cost.svg" width="100%" alt="Speed of one sparse-attention layer against gathering the keys and values first, for the attention shapes of six models on an Apple M5 Max and on the tensor cores of an NVIDIA L4. SILKern is faster for all of them.">
 </picture>
 
-**It can use tensor cores.** With `tensor_cores=True`, SILKern takes its sums from matrix products on
-NVIDIA GPUs, as on the L4 in the figure. The output still has the same bits on any number of ranks, if
-all of them have the same kind of GPU. By default, Apple GPUs and different NVIDIA GPUs [agree as
-well](docs/report.md#method).
+**It uses what a GPU does best.** With `portable=False`, as in the figure, SILKern takes its sums from the
+tensor cores of an NVIDIA GPU, and its exponentials from an instruction of an Apple GPU. The output still
+has the same bits on any number of ranks, if all of them have the same kind of GPU. By default, Apple GPUs
+and different NVIDIA GPUs [agree as well](docs/report.md#method).
 
 The [report](docs/report.md) explains the method, the measurements and their limits.
 

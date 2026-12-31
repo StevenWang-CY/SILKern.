@@ -12,11 +12,11 @@ a wrong address cannot go unnoticed. The checks are equalities, not tolerances:
 ``divided``    and however the work is divided between the cores of the GPU
 ``batch``      each row alone gives the bits it gives inside the batch
 ``repeat``     a second evaluation, on inputs in another memory layout, changes nothing
+``one_kind``   with ``portable=False``, a row has the same bits at every degree, alone and
+               however the work is divided, and they lie close to the reference's
 
-CUDA adds graph replay, allocation, guarded buffers, and ``tensor_cores``: matrix
-products give a row the same bits at every degree, alone and however the work is
-divided, and lie close to the reference. A failing cell is reported with its
-geometry, never raised.
+CUDA adds graph replay, allocation and guarded buffers. A failing cell is reported with
+its geometry, never raised.
 """
 
 from __future__ import annotations
@@ -40,10 +40,6 @@ from silkern.reference import CHAINS
 CHECKS = ("localize", "attention", "degrees", "folded", "divided", "batch", "repeat")
 #: The two ways the CUDA backend localizes: a whole row at once, or tile by tile.
 ARMS = ("row_stable", "tiled_stable")
-#: How far the output of tensor cores may lie from the reference. They round the weights to the
-#: 16 bits of the cache, and no value in it is larger than 4.
-NEAR = 2**-6
-
 
 @dataclass(frozen=True, slots=True)
 class Cell:
@@ -81,17 +77,18 @@ class Cell:
 #: per CUDA program (4096), and the limit. 17 rows are too many to share between CUDA programs.
 #: In one cell four strands share every run of tokens. Between one and nine heads share keys
 #: and values, which have between 32 and 576 channels. Eight share short ones and long ones,
-#: which the kernels load in another order. In the cell with the longest strands of those, tensor
-#: cores multiply more than once for a chain, and every kernel rescales what it has summed.
+#: which the kernels load in another order. Some cells of either kind have long strands, so that every
+#: kernel rescales what it has summed, and tensor cores multiply more than once for a chain. One of
+#: these is in float16, the only type that the tensor cores of every GPU can multiply.
 MATRIX = (
     Cell(width=1, strands=1),
     Cell(width=7, batch=17, heads=4, groups=2, value_dim=64),
     Cell(width=33, block_size=8, interleave=4, strands=4, heads=8, key_dim=192, value_dim=160),
-    Cell(width=40, batch=1, heads=9, key_dim=576, value_dim=512, dtype="bfloat16"),
     Cell(width=40, batch=2, heads=16, groups=2, key_dim=256, value_dim=256, dtype="float16"),
-    Cell(width=40, heads=8, key_dim=128, value_dim=128, dtype="bfloat16"),
+    Cell(width=60, strands=2, batch=1, heads=9, key_dim=576, value_dim=512, dtype="bfloat16"),
     Cell(width=255, block_size=32, interleave=32, strands=16, heads=3, dtype="bfloat16", max_ranks=4),
     Cell(width=257, block_size=64, interleave=2, heads=8, groups=2, dtype="float16"),
+    Cell(width=300, strands=4, heads=8, key_dim=128, value_dim=128, dtype="float16"),
     Cell(width=300, strands=4, batch=2, heads=8, key_dim=256, value_dim=256, dtype="bfloat16"),
     Cell(width=513, block_size=64, key_dim=128, value_dim=96, dtype="bfloat16"),
     Cell(width=2048, block_size=64, batch=2, key_dim=64, value_dim=64),
@@ -157,6 +154,9 @@ class Backend:
     device = "Python"
     attention = True
     metadata: dict[str, Any] = {}
+    #: How far the output of ``portable=False`` may lie from the reference, for values up to 4, and
+    #: whether it rounds the queries to the type of the cache.
+    near, rounds_queries = 2**-14, False
 
     def divisions(self, cell: Cell, segments: int) -> list[dict[str, Any]]:
         """Options of ``attend`` that divide the work on so many segments in other ways. By itself,
@@ -262,10 +262,10 @@ def _same(a: Any, b: Any) -> bool:
     return a == b and math.copysign(1.0, a) == math.copysign(1.0, b)
 
 
-def _close(a: Any, b: Any) -> bool:
+def _close(a: Any, b: Any, near: float) -> bool:
     if isinstance(a, list):
-        return len(a) == len(b) and all(map(_close, a, b))
-    return abs(a - b) <= NEAR
+        return len(a) == len(b) and all(_close(x, y, near) for x, y in zip(a, b, strict=True))
+    return abs(a - b) <= near
 
 
 def _run(backend: Backend, cell: Cell, seed: int) -> CellReport:
@@ -281,7 +281,7 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
     cell = fixture.cell
     correct = Backend()
     checks = dict.fromkeys(CHECKS if backend.attention else ("localize", "repeat"), True)
-    want = near = first = first_product = None
+    want = nearby = first = first_of_kind = None
     for degree in cell.degrees:
         partials, again = [], []
         ways = backend.divisions(cell, cell.strands // degree)
@@ -307,9 +307,10 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
             if degree == 1 and backend.attention:
                 want = correct.combine([correct.attend(fixture.queries, keys, values, *expected)])
                 checks["batch"] = _rows_alone(backend, fixture, floats, slots, counts, want)
-                if any("tensor_cores" in way for way in ways):  # They take queries in 16 bits too.
+                nearby = want
+                if backend.rounds_queries:
                     rounded = backend.tolist(backend.array(fixture.queries, cell.dtype))
-                    near = correct.combine([correct.attend(rounded, keys, values, *expected)])
+                    nearby = correct.combine([correct.attend(rounded, keys, values, *expected)])
         if not backend.attention:
             continue
         got = backend.tolist(backend.combine(partials))
@@ -321,12 +322,13 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
         )
         for way, parts in zip(ways, divided, strict=True):
             other = backend.tolist(backend.combine(parts))
-            if "tensor_cores" in way:
-                if first_product is None:
-                    first_product = other
-                    checks["tensor_cores"] = _rows_alone(
+            if "portable" in way:
+                if first_of_kind is None:
+                    first_of_kind = other
+                    checks["one_kind"] = _rows_alone(
                         backend, fixture, floats, slots, counts, other, **way)
-                checks["tensor_cores"] &= _same(other, first_product) and _close(other, near)
+                checks["one_kind"] &= (
+                    _same(other, first_of_kind) and _close(other, nearby, backend.near))
             else:
                 checks["divided"] &= _same(other, first)
         checks["repeat"] &= _same(backend.tolist(backend.combine(again)), first)
@@ -390,7 +392,8 @@ class MLXBackend(Backend):
     def divisions(self, cell, segments):
         members = cell.heads // cell.groups
         ways = [dict(shared=n, chains=c) for n in (1, 2, 4) if n < 2 * members for c in (1, 2)]
-        return [*ways, dict(parts=segments)]
+        ways += [dict(parts=segments)]
+        return [*ways, *(dict(portable=False, **way) for way in ways)]
 
     def localize(self, *arrays, **geometry):
         return self.api.localize_mlx(*arrays, **geometry, stream=self.stream)
@@ -409,6 +412,7 @@ class CUDABackend(Backend):
     """The Triton kernels on the current CUDA device; ``tile_size`` forces tiled localization."""
 
     GUARD = 64
+    near, rounds_queries = 2**-6, True  # Tensor cores take queries and weights in 16 bits.
 
     def __init__(self, tile_size: int | None = None) -> None:
         import torch
@@ -439,7 +443,7 @@ class CUDABackend(Backend):
         ways = [dict(shared=n, parts=chains // leaves) for n, leaves in ((1, 8), (2, 4), (4, 2), (8, 1))
                 if n < 2 * members and leaves <= chains]
         if getattr(self.torch, cell.dtype) in self.api._product_dtypes(self.torch):
-            ways += [dict(tensor_cores=True, parts=chains // leaves)
+            ways += [dict(portable=False, parts=chains // leaves)
                      for leaves in (1, 2, 4, 8) if leaves <= chains]
         return ways
 

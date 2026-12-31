@@ -2,27 +2,34 @@
 
 ## 4.0.0 — 2026-12-31
 
-The output has other bits than in 3.x, because every strand is now summed in two chains. It still has
-the same bits on any number of ranks, on Apple and on NVIDIA GPUs. With two chains, two cores can share
-the work on a strand.
+The output has other bits than in 3.x, because every strand is now summed in two chains, and because
+weights are relative to a power of two. It still has the same bits on any number of ranks, on Apple and on
+NVIDIA GPUs. With two chains, two cores can share the work on a strand. With powers of two, joining two
+partial results takes no exponential and rounds nothing but the sum.
 
 ### Added
 
-- `tensor_cores=` for `attend_cuda`: logits and weighted sums from matrix products, for a cache in
-  float16 or bfloat16. The output has the same bits for any number of ranks of one kind of GPU, for any
-  division of the work, and for a row alone or in a batch. They are not the bits of the reference or of
-  another kind of GPU.
+- `portable=False` for `attend_mlx` and `attend_cuda`, for ranks whose GPUs are of one kind. On CUDA,
+  tensor cores compute logits and weighted sums, for a cache in float16 or bfloat16. On Metal, an
+  instruction of the GPU computes the exponentials. The output has the same bits for any number of ranks of
+  one kind of GPU, for any division of the work, and for a row alone or in a batch. They are not the bits of
+  the reference or of another kind of GPU.
 - `chains=` for `attend_mlx` and `parts=` for `attend_cuda`. A unit of work can now be any node of the
   tree: a chain, a strand or several strands. No choice changes a bit, and the defaults follow from the
   size of a launch.
-- The verifier also checks tensor cores and the new ways to divide the work. Its check `shared` is now
-  called `divided`. It has one more geometry, with long strands of long keys in 16 bits.
+- The verifier also checks `portable=False` and the new ways to divide the work. Its check `shared` is now
+  called `divided`. It has one more geometry, and longer strands in two others, so that every kernel
+  rescales what it has summed.
 
 ### Changed
 
 - The eight-token chunks of a strand go to two chains in turn, which are merged like partial results.
+- `peak`, the last field of a partial result, is an integer: weights are relative to `2**peak`. It used to
+  be the largest logit.
 - `attend_cuda` returns as many parts as the work was divided into, up to two for each strand. It used
   to return one for each strand. If `out=` is given, its size decides.
+- By default, `attend_mlx` returns one, four or eight parts, or more for wide values. The number now
+  depends on the size of the launch and on the GPU, and no longer on the shapes alone.
 - `fold_mlx` and `fold_cuda` return a partial result that has only one part as it is.
 - `localize_cuda` takes rows of up to 8192 tokens in one launch if a batch has at most 16 rows. The
   limit was 4096, and still is for larger batches.

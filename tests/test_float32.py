@@ -5,9 +5,10 @@ from __future__ import annotations
 import math
 import random
 import struct
+from decimal import Decimal, localcontext
 from fractions import Fraction
 
-from silkern.float32 import EXP_CUTOFF, exp, fma, single
+from silkern.float32 import VANISHING, fma, power_of_two, single, split
 
 
 def _neighbours(x: float) -> tuple[float, float, float]:
@@ -47,12 +48,21 @@ def test_fma_is_correctly_rounded() -> None:
             assert fma(a, b, c) == _nearest(exact), (a, b, c)
 
 
-def test_exp_is_within_one_ulp_and_exact_at_zero() -> None:
-    assert exp(0.0) == exp(-0.0) == 1.0
-    assert exp(EXP_CUTOFF) == exp(-math.inf) == 0.0 and math.isnan(exp(math.nan))
+def test_the_exponential_of_a_logit_is_within_one_ulp_and_exact_at_zero() -> None:
+    assert split(0.0) == split(-0.0) == (1.0, 0.0)
+    assert all(math.isnan(x) for x in split(math.nan))
     rng = random.Random(2)
-    for _ in range(20_000):
-        x = single(rng.uniform(EXP_CUTOFF, 0.0) * rng.random() ** 3)
-        want = math.exp(x)
-        _, near, above = _neighbours(single(want))
-        assert abs(exp(x) - want) <= above - near, x
+    with localcontext(prec=40):
+        ln2 = Decimal(2).ln()
+        for _ in range(20_000):
+            x = single(rng.choice((-1, 1)) * 2.0 ** rng.uniform(-30, 16))
+            p, n = split(x)
+            assert n == int(n) and 0.70 < p < 1.42
+            want = (Decimal(x) - Decimal(n) * ln2).exp()
+            assert abs(Decimal(p) - want) <= Decimal(2.0 ** (-23 if want >= 1 else -24)), x
+
+
+def test_a_power_of_two_is_exact_until_it_vanishes() -> None:
+    assert [power_of_two(float(n)) for n in range(VANISHING + 1, 1)] == [
+        2.0**n for n in range(VANISHING + 1, 1)]
+    assert power_of_two(VANISHING) == power_of_two(-math.inf) == power_of_two(math.nan) == 0.0

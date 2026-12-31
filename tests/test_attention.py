@@ -9,7 +9,7 @@ import pytest
 
 from silkern import Partial, SilkernError, combine_reference
 from silkern.cuda import _divide
-from silkern.float32 import exp, single
+from silkern.float32 import power_of_two, single, split
 from silkern.verify import MATRIX, Backend, Cell, Fixture, _same
 
 
@@ -85,14 +85,16 @@ def test_a_dominant_logit_silences_the_rest_without_nan(attending) -> None:
     size, dim = 64, 32
     keys = [[[rng.choice((-40.0, 40.0)) for _ in range(dim)]] for _ in range(size)]
     values = [[[single(rng.uniform(-2, 2)) for _ in range(dim)]] for _ in range(size)]
-    query = [[keys[17][0]]]
-    tokens = list(range(size))
-    slots, counts = attending.localize(
-        *(attending.array(x) for x in ([0], [list(range(8))], [tokens])),
-        block_size=8, dcp_size=1, dcp_rank=0, strands=8)
-    output = attending.combine([attending.attend(
-        *(attending.array(x, "float32") for x in (query, keys, values)), slots, counts)])
-    assert _same(attending.tolist(output), [[values[17][0]]])
+
+    def attention(tokens):
+        slots, counts = attending.localize(
+            *(attending.array(x) for x in ([0], [list(range(8))], [tokens])),
+            block_size=8, dcp_size=1, dcp_rank=0, strands=8)
+        return attending.tolist(attending.combine([attending.attend(
+            *(attending.array(x, "float32") for x in ([[keys[17][0]]], keys, values)), slots, counts)]))
+
+    output = attention(list(range(size)))
+    assert _same(output, attention([17])) and output[0][0] == pytest.approx(values[17][0], rel=2**-22)
 
 
 @pytest.mark.parametrize("tokens, strands", [(range(24), 8), (range(8, 16), 8), (range(24), 1)],
@@ -126,13 +128,15 @@ def test_a_value_that_has_all_but_vanished_is_zero(attending, strands, levels, s
     slots, counts = attending.localize(
         *(attending.array(x) for x in ([0], [[0]], [list(range(size))])),
         block_size=size, dcp_size=1, dcp_rank=0, strands=strands)
-    options = {"parts": 1} if attending.name == "metal" else {}  # The strands meet right there.
-    partial = attending.attend(
-        *(attending.array(x, "float32") for x in ([[[1 / dim] * dim]], keys, values)),
-        slots, counts, scale=1.0, **options)
-    left = attending.tolist(attending.fold(partial).values)[0][0][0]
-    assert left == pytest.approx([math.exp(-2 * step) if kept else 0.0] * dim, rel=1e-6, abs=0)
-    assert all((x > 0.0) is kept for x in attending.tolist(attending.combine(partial))[0][0])
+    # On Metal the strands meet right there, and the chains there or in one SIMD group.
+    for options in [dict(parts=1, chains=n) for n in (1, 2)] if attending.name == "metal" else [{}]:
+        partial = attending.attend(
+            *(attending.array(x, "float32") for x in ([[[1 / dim] * dim]], keys, values)),
+            slots, counts, scale=1.0, **options)
+        left = attending.tolist(attending.fold(partial).values)[0][0][0]
+        _, peak = split(2 * step)
+        assert left == pytest.approx([2.0**-peak if kept else 0.0] * dim, rel=1e-6, abs=0)
+        assert all((x > 0.0) is kept for x in attending.tolist(attending.combine(partial))[0][0])
 
 
 @pytest.mark.parametrize("value, output", [(2.0**-99, 2.0**-99), (2.0**-101, 0.0)])
@@ -179,7 +183,7 @@ def test_every_strand_has_the_bits_of_the_reference(attending, cell) -> None:
 def test_every_weight_has_the_bits_of_the_reference(attending) -> None:
     """Token ``t`` of a row has a logit of our choice and the value 1 in channel ``t`` alone."""
     rng, rows = random.Random(3), 500
-    logits = [[0.0] + [single(rng.uniform(-40, 0)) for _ in range(7)] for _ in range(rows)]
+    logits = [[0.0] + [single(rng.uniform(-41, 0)) for _ in range(7)] for _ in range(rows)]
     keys = [[[logit] + [0.0] * 31] for row in logits for logit in row]
     values = [[[float(channel == t) for channel in range(32)]] for _ in range(rows) for t in range(8)]
     partial = attending.attend(
@@ -188,13 +192,14 @@ def test_every_weight_has_the_bits_of_the_reference(attending) -> None:
         attending.array([list(range(8 * row, 8 * row + 8)) for row in range(rows)]),
         attending.array([[8]] * rows), scale=1.0)
     weights = [head[0][:8] for head in attending.tolist(partial.values)[0]]
-    assert _same(weights, [[exp(logit) for logit in row] for row in logits])
+    exponentials = [[split(logit) for logit in row] for row in logits]
+    assert _same(weights, [[p * power_of_two(n) for p, n in row] for row in exponentials])
 
 
 def test_a_cuda_launch_is_divided_by_its_size() -> None:
     """What an L4 does fastest, with 58 SMs. A program gets less work while SMs would be idle."""
     def divide(blocks, members, segments, *, warps=4, parts=None):
-        return _divide(blocks, members, 2 * segments, warps, 58, tensor_cores=warps == 4, parts=parts)
+        return _divide(blocks, members, 2 * segments, warps, 58, portable=warps != 4, parts=parts)
 
     assert [divide(10**4, heads, 32, warps=2)[1] for heads in (1, 2, 4, 7, 8, 12, 16)] == [
         1, 2, 4, 8, 8, 4, 8]

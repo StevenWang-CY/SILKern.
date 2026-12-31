@@ -66,10 +66,11 @@ order, and the chunks go to the strand's two *chains* in turn. Each chain takes 
 
 1. **Logits.** The query is multiplied by `scale`, by default `key_dim ** -0.5`. The channels are
    cut into 32 equal runs; each run is summed with fma from left to right; the 32 sums fold in half.
-2. **Sums.** `peak` becomes the chain's largest logit so far. The running values are
-   multiplied by `rescale = exp(old peak - peak)`. Then each token in turn, with value `v` and
-   `w = exp(logit - peak)`, sets `values = fma(w, v, values)`. The eight weights are added from left
-   to right, and `weight = fma(weight, rescale, their sum)`.
+2. **Weights.** The exponential of a logit is `p * 2**n`, with an integer `n` and `p` between 0.70 and
+   1.42. `peak` becomes the chain's largest `n` so far, and a token weighs `w = p * 2**(n - peak)`.
+3. **Sums.** The running values are multiplied by `rescale = 2**(old peak - peak)`. Then each token in
+   turn, with value `v`, sets `values = fma(w, v, values)`. The eight weights are added from left to
+   right, and `weight = fma(weight, rescale, their sum)`.
 
 The two chains then join like two partials, as described below. No number of ranks cuts a strand, so
 its inner order is free. With two chains, two cores can share the work on a strand.
@@ -79,7 +80,7 @@ its inner order is free. With two chains, two cores can share the work on a stra
   <img src="../assets/fig-attend.svg" width="100%" alt="Eight tokens of a chain. The query and eight keys are cut into 32 runs of channels, each run is summed, and the 32 sums of a token fold into its logit. The logits and the old peak give the new peak and eight weights. The running values are scaled to the new peak and take in the eight weighted values in order.">
 </picture>
 
-<p align="center"><em>Eight tokens of one chain for one head, with eight of the 32 runs drawn. q is the scaled query, m the peak, N the running values, and Z the running weight. A prime marks their new state.</em></p>
+<p align="center"><em>Eight tokens of one chain for one head, with eight of the 32 runs drawn. q is the scaled query, z a logit, m the peak, N the running values, and Z the running weight. A prime marks their new state, and exp2(x) is 2<sup>x</sup>.</em></p>
 
 The result is a `Partial`: weighted `values`, their `weight`, and the `peak` they are relative to.
 Its first axis counts parts: one for each strand, two if its chains are still apart, or fewer if the
@@ -91,7 +92,8 @@ backend has already folded some.
 one item is left. The 32 sums of a logit, the strands and the ranks all fold this way.
 
 Two partials join by scaling the one with the smaller peak onto the other:
-`fma(low, exp(low.peak - high.peak), high)` for the values and the weight.
+`fma(low, 2**(low.peak - high.peak), high)` for the values and the weight. A power of two only
+changes an exponent, so scaling rounds nothing.
 
 `combine` takes one partial per rank, in rank order. If each still has `p` parts, part `i`
 of rank `r` is leaf `i * ranks + r`. It folds all leaves and returns `values / weight`, or
@@ -101,9 +103,10 @@ changes the size of a message and nothing else.
 ## Arithmetic
 
 Every operation is a float32 add, multiply, fma or divide, rounded to nearest. No product feeds a
-separate addition, so a compiler has nothing to fuse. `exp` is a degree-6 polynomial built from
-fma, within 0.89 units in the last place; it is exactly 1 at 0 and exactly 0 from -40 down. The
-constants are in [`silkern/float32.py`](../silkern/float32.py).
+separate addition, so a compiler has nothing to fuse. For a logit `x`, `n` is the integer nearest to
+`x * log2(e)`, and `p` is a degree-6 polynomial in the rest, built from fma. For all logits up to 4096
+in magnitude it is within 0.89 units in the last place. Powers of two from 2<sup>-58</sup> down are zero. The constants are in
+[`silkern/float32.py`](../silkern/float32.py).
 
 Apple GPUs flush subnormal numbers to zero and NVIDIA GPUs keep them, so no result may be one. A
 running value below 2<sup>-100</sup> in magnitude therefore becomes zero whenever it was rescaled, after each
@@ -120,15 +123,17 @@ fixed, the output has the same bits
 - on every backend that passes conformance on its device.
 
 **Conditions.** The selection must be the same, in the same order, on any number of ranks; if a
-selector orders it differently, sort each row first. Queries, keys and values must be finite; a NaN
-in a selected token still reaches the output. Slots must fit int32. Equality between Apple and other
+selector orders it differently, sort each row first. Queries, keys and values must be finite, and
+logits below 2<sup>21</sup> in magnitude; a NaN in a selected token still reaches the output. Slots must
+fit int32. Equality between Apple and other
 devices also needs every query, key and value to be zero or at least 2<sup>-20</sup> in magnitude,
 about 1e-6: then no result can be subnormal. With a bfloat16 cache 2<sup>-38</sup>, about 4e-12, is
 enough, and in a float16 cache smaller keys and values are harmless too.
 
-**Tensor cores.** `attend_cuda(..., tensor_cores=True)` keeps the strands and their tree, but not the
-arithmetic above. On GPUs of one kind its output has the same bits for every `dcp_size`, for a row alone
-or in any batch, on every run, and however the work is divided. They are not the reference's bits.
+**GPUs of one kind.** With `portable=False`, `attend_mlx` and `attend_cuda` keep the strands, their tree
+and the way in which partials join, but not the arithmetic inside a chain. On GPUs of one kind the output
+has the same bits for every `dcp_size`, for a row alone or in any batch, on every run, and however the
+work is divided. They are not the reference's bits.
 
 **Not covered.** Another value of `strands`, `max_ranks` or `dcp_interleave` is another reduction
 with other bits, and so is another library's attention kernel. The rest of the model is the

@@ -151,18 +151,20 @@ graph.replay()
   rows and one for more.
 - Rows wider than 4096 are localized in tiles, or wider than 8192 if a batch has at most 16. Pass
   `workspace=`, sized by `silkern.cuda.workspace_shape`, to keep that free of allocation too.
+- [`portable=False`](#gpus-of-one-kind) needs a cache in float16, or in bfloat16 on GPUs of compute
+  capability 8.0 or later. Queries and weights are rounded to the type of the cache, and in float16 a query
+  of 65520 or more would become infinite. A program takes up to sixteen heads that read the same keys,
+  whatever `shared=` says.
 
-### Tensor cores
+## GPUs of one kind
 
-`attend_cuda(..., tensor_cores=True)` takes logits and weighted sums from matrix products. The cache
-has to be in float16, or in bfloat16 on GPUs of compute capability 8.0 or later. The strands and
-their tree stay the same, so the output still has the same bits on every number of ranks, however the
-work is divided. But NVIDIA does not document how tensor cores round, so these bits are not the
-reference's, and GPUs of another kind may return others. Use it if all ranks have the same GPUs, and
-the default if different GPUs have to agree. `silkern-verify` checks both on your device.
-
-Queries and weights are rounded to the type of the cache. In float16 a query beyond 65504 would become
-infinite. A program takes up to sixteen heads that read the same keys, whatever `shared=` says.
+By default, every GPU that passes [the check below](#check-your-own-machine) returns the reference's bits.
+If all ranks have the same kind of GPU, they only have to agree with each other, and
+`attend_mlx(..., portable=False)` or `attend_cuda(..., portable=False)` is faster. It takes logits and
+weighted sums from matrix products on the tensor cores of an NVIDIA GPU, and exponentials from an
+instruction of an Apple GPU. The strands and their tree stay the same, so the output still has the same
+bits on every number of ranks, however the work is divided. But no vendor documents how these operations
+round, so other GPUs may return other bits. All ranks have to choose the same.
 
 ## Several ranks
 

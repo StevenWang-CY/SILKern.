@@ -222,8 +222,8 @@
 <path d="M172 895L167 886L177 886Z" class="flow-head"/>
 <rect x="24" y="896" width="372" height="84" rx="6" class="kernel"/>
 <text x="210" y="919" text-anchor="middle">combine:   <tspan class="i">m</tspan> = max<tspan class="i sub" dy="3.6">r</tspan><tspan dy="-3.6"> </tspan><tspan class="i">m</tspan><tspan class="i sub" dy="3.6">r</tspan><tspan dy="-3.6">,   </tspan><tspan class="i">y</tspan> = <tspan class="i">N</tspan> / <tspan class="i">Z</tspan></text>
-<text x="210" y="945" text-anchor="middle"><tspan class="i">N</tspan> = Σ<tspan class="i sub" dy="3.6">r</tspan><tspan dy="-3.6"> </tspan>exp(<tspan class="i">m</tspan><tspan class="i sub" dy="3.6">r</tspan><tspan dy="-3.6"> − </tspan><tspan class="i">m</tspan>) <tspan class="i">N</tspan><tspan class="i sub" dy="3.6">r</tspan></text>
-<text x="210" y="970" text-anchor="middle"><tspan class="i">Z</tspan> = Σ<tspan class="i sub" dy="3.6">r</tspan><tspan dy="-3.6"> </tspan>exp(<tspan class="i">m</tspan><tspan class="i sub" dy="3.6">r</tspan><tspan dy="-3.6"> − </tspan><tspan class="i">m</tspan>) <tspan class="i">Z</tspan><tspan class="i sub" dy="3.6">r</tspan></text>
+<text x="210" y="945" text-anchor="middle"><tspan class="i">N</tspan> = Σ<tspan class="i sub" dy="3.6">r</tspan><tspan dy="-3.6"> </tspan>exp2(<tspan class="i">m</tspan><tspan class="i sub" dy="3.6">r</tspan><tspan dy="-3.6"> − </tspan><tspan class="i">m</tspan>) <tspan class="i">N</tspan><tspan class="i sub" dy="3.6">r</tspan></text>
+<text x="210" y="970" text-anchor="middle"><tspan class="i">Z</tspan> = Σ<tspan class="i sub" dy="3.6">r</tspan><tspan dy="-3.6"> </tspan>exp2(<tspan class="i">m</tspan><tspan class="i sub" dy="3.6">r</tspan><tspan dy="-3.6"> − </tspan><tspan class="i">m</tspan>) <tspan class="i">Z</tspan><tspan class="i sub" dy="3.6">r</tspan></text>
 <path d="M210 981L210 992" class="flow"/>
 <path d="M210 1001L205 992L215 992Z" class="flow-head"/>
 <text x="210" y="1022" text-anchor="middle">output <tspan class="i">y</tspan>, the same bits on 1 to 32 ranks</text>

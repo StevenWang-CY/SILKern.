@@ -109,10 +109,10 @@ def layer(shape: Shape, batch: int, seconds: float) -> dict:
     def chosen(x: mx.array, i: int) -> mx.array:
         return selections[i % count] + (x[:, :1, 0] * 0).astype(mx.int32)  # Every layer selects anew.
 
-    def silkern(x: mx.array, i: int) -> mx.array:
+    def silkern(x: mx.array, i: int, portable: bool = True) -> mx.array:
         slots, counts = localize_mlx(
             req_ids, tables[i % count], chosen(x, i), **geometry, strands=32)
-        return combine_mlx(attend_mlx(x, *caches[i % count], slots, counts))
+        return combine_mlx(attend_mlx(x, *caches[i % count], slots, counts, portable=portable))
 
     def gather(x: mx.array, i: int, together: int = 1) -> mx.array:
         """Copy the selected rows first, as MLX LM does when it decodes with Qwen4.
@@ -125,8 +125,8 @@ def layer(shape: Shape, batch: int, seconds: float) -> dict:
         output = mx.fast.scaled_dot_product_attention(q, k, v, scale=key_dim**-0.5)
         return output.reshape(batch, heads, value_dim).astype(mx.float32)
 
-    arms = {"silkern": silkern, "gather": gather,
-            "gather_by_group": lambda x, i: gather(x, i, heads // groups)}
+    arms = {"silkern": silkern, "silkern_one_kind": lambda x, i: silkern(x, i, portable=False),
+            "gather": gather, "gather_by_group": lambda x, i: gather(x, i, heads // groups)}
     error = 0.0
     for i in range(count):
         want, *others = (arm(queries, i) for arm in arms.values())

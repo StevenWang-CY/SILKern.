@@ -10,8 +10,9 @@ rank's paged KV cache. Position ``t`` survives when it is nonnegative, its owner
 Survivors are grouped by strand and keep the selector's order inside each strand.
 
 **Attend** deals the tokens of a strand to its two chains, eight at a time and in
-that order. A chain keeps a running maximum of the logits, a running sum of the
-weights, and a running sum of the weighted values. Then the two chains are merged.
+that order. The exponential of a logit is a number near 1 times a power of two. A chain
+keeps the largest of these powers, and relative to it a running sum of the weights and
+one of the weighted values. Then the two chains are merged.
 
 **Combine** folds partial results in half: the first half onto the second, until
 one is left. Strands ``v`` and ``v + n/2`` meet at every level, so the strands
@@ -28,12 +29,12 @@ from numbers import Integral
 from typing import Any, NamedTuple
 
 from silkern.errors import SilkernError
-from silkern.float32 import exp, fma, settle, single
+from silkern.float32 import fma, power_of_two, settle, single, split
 from silkern.geometry import MAX_ROW_WIDTH, MAX_STRANDS, Geometry
 
 #: Partial sums a dot product is split into; the width of a SIMD group or warp.
 LANES = 32
-#: Tokens reduced against one running maximum.
+#: Tokens a chain takes in at a time.
 CHUNK = 8
 #: Chains that the chunks of a strand go to in turn. No number of ranks cuts a strand, so
 #: how it is summed is free to choose, and two threads can share the work on it.
@@ -54,7 +55,8 @@ class Partial(NamedTuple):
     values: Any
     #: Sum of the weights, ``(parts, batch, heads)``.
     weight: Any
-    #: Largest logit; weights are relative to it. ``-inf`` when nothing was selected.
+    #: The largest logit, as an integer power of two that weights are relative to: ``exp(logit)``
+    #: is within a factor of 2**0.5 of ``2**peak``. ``-inf`` when nothing was selected.
     peak: Any
 
 
@@ -166,10 +168,10 @@ def _chain(
     total, weight, peak = [0.0] * dim, 0.0, -math.inf
     for start in range(first * CHUNK, len(slots), CHAINS * CHUNK):
         chunk = slots[start : start + CHUNK]
-        logits = [_dot(query, keys[slot]) for slot in chunk]
-        top = max(peak, *(logit for logit in logits if logit == logit), -math.inf)
-        weights = [exp(single(logit - top)) for logit in logits]
-        rescale, peak = exp(single(peak - top)), top
+        exponentials = [split(_dot(query, keys[slot])) for slot in chunk]
+        top = max(peak, *(n for _, n in exponentials if n == n), -math.inf)
+        weights = [p * power_of_two(n - top) for p, n in exponentials]
+        rescale, peak = power_of_two(peak - top), top
         total = [settle(single(v * rescale)) for v in total]
         for slot, w in zip(chunk, weights, strict=True):
             total = [fma(w, v, t) for v, t in zip(values[slot], total, strict=True)]
@@ -220,7 +222,7 @@ def attend_reference(
 def _merge(a: tuple, b: tuple) -> tuple:
     """Scale the partial with the smaller peak onto the other; one rounding per value."""
     (values, weight, peak), (low_values, low_weight, low_peak) = (a, b) if a[2] >= b[2] else (b, a)
-    e = 0.0 if low_peak == -math.inf else exp(single(low_peak - peak))  # Nothing selected.
+    e = power_of_two(low_peak - peak)
     folded = [settle(fma(low, e, high)) for low, high in zip(low_values, values, strict=True)]
     return folded, fma(low_weight, e, weight), peak
 

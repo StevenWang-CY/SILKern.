@@ -99,11 +99,11 @@ def layer(shape: Shape, batch: int) -> dict:
             x.unflatten(0, (-1, BLOCK_SIZE))[table].flatten(1, 2).transpose(1, 2).contiguous()
             for x in cache])
 
-    def silkern(tensor_cores):
+    def silkern(portable):
         """The kernels with buffers for what they return, so that a graph allocates nothing."""
         def attend(i, slots, counts, **buffers):
             return attend_cuda(
-                queries, *caches[i], slots, counts, tensor_cores=tensor_cores, **buffers)
+                queries, *caches[i], slots, counts, portable=portable, **buffers)
 
         chosen = localize_cuda(req_ids, tables[0], selections[0], **geometry, strands=32)
         partial = attend(0, *chosen)
@@ -127,7 +127,7 @@ def layer(shape: Shape, batch: int) -> dict:
         return torch.nn.functional.scaled_dot_product_attention(
             q, k, v, enable_gqa=q.shape[1] != groups).reshape(batch, heads, value_dim)
 
-    arms = {"silkern": silkern(False), "silkern_tensor_cores": silkern(True), "gather": gather,
+    arms = {"silkern": silkern(True), "silkern_one_kind": silkern(False), "gather": gather,
             "gather_by_group": lambda i: gather(i, heads // groups)}
     error = 0.0
     for i in range(count):

@@ -2,6 +2,7 @@
 // one part, for one row and for SHARED heads that read the same keys and values. The
 // chunks of a strand go to its two chains in turn. A SIMD group reduces both chains, one
 // after the other, or one of them. A lane is a run of channels. K and V are read in place.
+// If the bits need not be PORTABLE, the GPU's own exponential weighs the tokens.
 constexpr uint KEYS = KEY_DIM / 32, VALUES = VALUE_DIM / 32;
 constexpr uint COPIES = 4 / SHARED;  // lanes that end up with the same logit
 constexpr uint AHEAD = KEYS < 8 ? 1 : 8;  // keys to load before using the first: long ones travel together
@@ -72,16 +73,24 @@ for (uint pass = 0; pass < CHAINS; ++pass) {
         }
         sum[0][0] += simd_shuffle_xor(sum[0][SHARED / 4], 1);
 
-        const float logit = base + token < length ? sum[0][0] : -INFINITY;
-        float top = max(peak, logit);
+        // The largest power of two so far. Repeating the last token does not change it.
+        float mine = sum[0][0], near = 1.0f;
+        if (PORTABLE) near = split(mine, mine);
+        float top = mine;
         UNROLL for (uint far = 4; far < 32; far *= 2) top = max(top, simd_shuffle_xor(top, far));
-        const float share = weight_of(logit - top), rescale = weight_of(peak - top);
+        top = max(peak, PORTABLE ? top : ceil(top * LOG2_E));
+        const float relative = PORTABLE ? near * power_of_two(mine - top) : fast::exp2(fma(mine, LOG2_E, -top));
+        const float share = base + token < length ? relative : 0.0f;
+        const float rescale = PORTABLE ? power_of_two(peak - top) : fast::exp2(peak - top);
         peak = top;
         float old[SHARED], added[SHARED];
         UNROLL for (uint h = 0; h < SHARED; ++h) {
             old[h] = simd_shuffle(rescale, ushort(h * COPIES));
             added[h] = 0.0f;
-            UNROLL for (uint c = 0; c < VALUES; ++c) total[h][c] = settle(total[h][c] * old[h]);
+            UNROLL for (uint c = 0; c < VALUES; ++c) {
+                const float x = total[h][c] * old[h];
+                total[h][c] = PORTABLE ? settle(x) : x;
+            }
         }
         float value[8][VALUES];
         UNROLL for (uint t = 0; t < 8; ++t) load<VALUES>(values + RUN(t) * VALUES, value[t]);

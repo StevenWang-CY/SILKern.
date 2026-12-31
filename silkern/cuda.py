@@ -169,8 +169,8 @@ if triton is not None:
         return tl.where(tl.abs(x) < 7.888609052210118e-31, 0.0, x)
 
     @triton.jit
-    def _weight_of(x):
-        """silkern.float32.exp, operation for operation."""
+    def _split(x):
+        """silkern.float32.split, operation for operation: exp(x) = p * 2**n."""
         n = tl.fma(x, 1.44269504, 12582912.0) - 12582912.0
         r = tl.fma(n, -1.42860677e-6, tl.fma(n, -0.693145751953125, x))
         p = tl.fma(0.0013814538, r, 0.008368745)
@@ -179,9 +179,16 @@ if triton is not None:
         p = tl.fma(p, r, 0.49999994)
         p = tl.fma(p, r, 1.0)
         p = tl.fma(p, r, 1.0)
-        bits = p.to(tl.int32, bitcast=True) + (n.to(tl.int32) << 23)
-        weight = tl.where(x <= -40.0, 0.0, bits.to(tl.float32, bitcast=True))
-        return tl.where(x != x, x, weight)
+        return p, n
+
+    @triton.jit
+    def _power_of_two(n):
+        """silkern.float32.power_of_two: 2**n for an integer n <= 0, and zero from 2**-58 down.
+
+        Next to this constant, the last bits of a float are an integer: here the exponent of 2**n.
+        """
+        power = ((n + 12583039.0).to(tl.int32, bitcast=True) << 23).to(tl.float32, bitcast=True)
+        return tl.where(n > -58.0, power, 0.0)
 
     # The LLVM snapshot in Triton 3.8 can reorder a chain of additions once its terms share a
     # thread. It leaves fma alone. So the sums below add with fma as well, times a one that
@@ -234,7 +241,7 @@ if triton is not None:
         """Two partial results as one: the one with the smaller peak is scaled onto the other."""
         first = peak >= more_peak
         low, high = tl.where(first, more_peak, peak), tl.where(first, peak, more_peak)
-        e = tl.where(low == float("-inf"), 0.0, _weight_of(low - high))
+        e = _power_of_two(low - high)
         values = _settle(tl.where(first[:, None], tl.fma(more_values, e[:, None], values),
                                   tl.fma(values, e[:, None], more_values)))
         weight = tl.where(first, tl.fma(more_weight, e, weight), tl.fma(weight, e, more_weight))
@@ -264,9 +271,10 @@ if triton is not None:
                 q = tl.load(query[:, None, None] + at[None, :, :]).to(tl.float32) * scale
                 k = tl.load(key[:, None, None] + at[None, :, :], mask=inside[:, None, None], other=0.0)
                 sums = _dot(sums, q, k.to(tl.float32))
-            logits = tl.where(inside[None, :], _fold_lanes(sums, one), float("-inf"))
-            top = tl.maximum(peak, tl.max(logits, axis=1))
-            share, rescale = _weight_of(logits - top[:, None]), _weight_of(peak - top)
+            near, power = _split(_fold_lanes(sums, one))
+            power = tl.where(inside[None, :], power, float("-inf"))
+            top = tl.maximum(peak, tl.max(power, axis=1))
+            share, rescale = near * _power_of_two(power - top[:, None]), _power_of_two(peak - top)
             if not AHEAD:
                 rows = tl.load(value[None, :] + channel[:, None], mask=used, other=0.0)
             # Before the running sums are rescaled: after it, wide heads would run out of registers.
@@ -300,8 +308,8 @@ if triton is not None:
             v = tl.load((values + slot * value_step)[:, None] + channel[None, :],
                         mask=inside[:, None] & (channel[None, :] < VALUE_DIM), other=0.0)
             logits = tl.where(inside[None, :], tl.dot(q.to(k.dtype), k) * scale, float("-inf"))
-            top = tl.maximum(peak, tl.max(logits, axis=1))
-            share, rescale = tl.exp(logits - top[:, None]), tl.exp(peak - top)
+            top = tl.maximum(peak, tl.math.ceil(tl.max(logits, axis=1) * 1.44269504))
+            share, rescale = tl.exp(logits - top[:, None] * 0.693147181), _power_of_two(peak - top)
             total = tl.dot(share.to(v.dtype), v, acc=total * rescale[:, None])
             added = tl.reshape(_fold_lanes(tl.reshape(share, (SHARED, 1, 16)), one), (SHARED,))
             weight = tl.fma(weight, rescale, added)
@@ -551,13 +559,13 @@ def _product_dtypes(torch: Any, device: Any = None) -> tuple:
     return (torch.float16, torch.bfloat16) if recent else (torch.float16,)
 
 
-def _warps(channels: int, tensor_cores: bool) -> int:
+def _warps(channels: int, portable: bool) -> int:
     """Threads for the values: those of eight tokens then fill 32 registers of each."""
-    return 4 if tensor_cores else min(max(channels // 128, 1), 4)
+    return min(max(channels // 128, 1), 4) if portable else 4
 
 
 def _divide(
-    blocks: int, members: int, chains: int, warps: int, sms: int, *, tensor_cores: bool,
+    blocks: int, members: int, chains: int, warps: int, sms: int, *, portable: bool,
     parts: int | None,
 ) -> tuple[int, int]:
     """Into how many parts to divide a row, and how many heads to give to a program.
@@ -568,7 +576,7 @@ def _divide(
     def busy(shared: int, parts: int, enough: int) -> bool:
         return blocks * math.ceil(members / shared) * parts * warps >= enough * sms
 
-    if tensor_cores:  # They multiply at least sixteen rows, so heads are repeated to fill up.
+    if not portable:  # Tensor cores multiply at least sixteen rows, so heads are repeated to fill up.
         if parts is None:
             parts = max(1, chains // 4)
             while parts < chains and not busy(16, parts, chains // parts):
@@ -590,9 +598,9 @@ def attend_cuda(
     counts: Tensor,
     *,
     scale: float | None = None,
+    portable: bool = True,
     parts: int | None = None,
     shared: int | None = None,
-    tensor_cores: bool = False,
     out: Partial | None = None,
 ) -> Partial:
     """Attention of each query over its localized slots, reading the cache in place.
@@ -601,16 +609,17 @@ def attend_cuda(
     views whose rows lie apart, such as ``cache.transpose(0, 1)`` of a cache that stores heads
     before tokens.
 
+    By default the result has the reference's bits, on every kind of GPU. ``portable=False`` is faster
+    from Ampere on, if all ranks have GPUs of one kind: tensor cores compute matrix products of
+    queries, keys, weights and values, for a cache in float16 or bfloat16. Queries and weights are
+    rounded to the type of the cache. The output then has the same bits on every number of ranks, but
+    not those of the reference.
+
     ``parts`` is how many subtrees to leave for :func:`combine_cuda`, each reduced by a program of
     its own, and ``shared`` how many heads that read the same keys, 1, 2, 4 or 8, a program takes at
-    once if it can. They divide the work and never change a result. By default they follow from the
-    size of the launch, or ``parts`` from the size of ``out``.
-
-    With ``tensor_cores``, matrix products take the place of SILKern's own arithmetic, for a cache in
-    float16 or bfloat16. Queries and weights are rounded to the cache's type, and a program takes up
-    to sixteen heads, whatever ``shared`` says. The output still has the same bits on every number of
-    ranks, if their GPUs are of one kind, but not those of the reference or of another kind. Leave it
-    off on GPUs before Ampere, which are slower with it.
+    once if it can. On tensor cores it takes up to sixteen, whatever ``shared`` says. They divide the
+    work and never change a result. By default they follow from the size of the launch, or ``parts``
+    from the size of ``out``.
     """
     torch = _load_torch()
     floats = (torch.float32, torch.bfloat16, torch.float16)
@@ -623,24 +632,24 @@ def attend_cuda(
     _, segments = _tensor(torch, "counts", counts, (batch, None), (torch.int32,))
     check_attention(
         heads=heads, groups=groups, key_dim=key_dim, value_dim=value_dim, segments=segments)
-    if tensor_cores and keys.dtype not in _product_dtypes(torch, keys.device):
+    if not portable and keys.dtype not in _product_dtypes(torch, keys.device):
         raise SilkernError(
-            "tensor cores need a cache in float16, or in bfloat16 from compute capability 8.0 on")
+            "portable=False needs a cache in float16, or in bfloat16 from compute capability 8.0 on")
     if shared is not None:
         shared = one_of("shared", shared, (1, 2, 4, 8))
     members, chains = heads // groups, CHAINS * segments
     channels, run = triton.next_power_of_2(value_dim), key_dim // LANES
-    warps = _warps(channels, tensor_cores)
+    warps = _warps(channels, portable)
     if parts is None and out is not None and len(out):  # An empty one is refused below.
         parts, *_ = _tensor(torch, "values", out[0], (None, batch, heads, value_dim), (torch.float32,))
     parts, together = _divide(
         batch * groups, members, chains, warps,
         torch.cuda.get_device_properties(queries.device).multi_processor_count,
-        tensor_cores=tensor_cores, parts=None if parts is None else integer("parts", parts))
+        portable=portable, parts=None if parts is None else integer("parts", parts))
     least = max(1, chains // _MAX_LEAVES)
     if not least <= parts <= chains or parts & (parts - 1):
         raise SilkernError(f"parts, or those of out, must be a power of two from {least} to {chains}")
-    if tensor_cores or shared is None:
+    if not portable or shared is None:
         shared = together
     else:
         shared = min(shared, triton.next_power_of_2(members))
@@ -655,7 +664,7 @@ def attend_cuda(
             *values.stride()[:2], float(key_dim**-0.5 if scale is None else scale), 1.0,
             KEY_DIM=key_dim, VALUE_DIM=value_dim, CHANNELS=channels, SHARED=shared,
             LOAD=min(run & -run, 8),  # The largest power of two that divides a lane's run.
-            AHEAD=channels >= 256, KEYS=triton.next_power_of_2(key_dim) if tensor_cores else 0,
+            AHEAD=channels >= 256, KEYS=0 if portable else triton.next_power_of_2(key_dim),
             LEAVES=chains // parts, num_warps=warps, **_EXACT)
     return Partial(*partial)
 
@@ -665,11 +674,15 @@ def _fold(
 ) -> list:
     torch = _load_torch()
     partials = [partials] if isinstance(partials, Partial) else partials
-    shapes = {_tensor(torch, "values", partial.values, (None,) * 4, (torch.float32,), view=True)
-              for partial in partials}
+    shapes = {
+        tuple(_tensor(torch, name, field, (None,) * ndim, (torch.float32,), view=True)
+              for name, field, ndim in zip(Partial._fields, partial, (4, 3, 3), strict=True))
+        for partial in partials
+    }
     if len(shapes) != 1:
         raise SilkernError("partials must have one shape")
-    parts, batch, heads, dim = shapes.pop()
+    _same_device([field for partial in partials for field in partial])
+    (parts, batch, heads, dim), *_ = shapes.pop()
     leaves, items = parts * len(partials), batch * heads
     if leaves & (leaves - 1):
         raise SilkernError("partials must be a power of two of ranks with equal parts each")

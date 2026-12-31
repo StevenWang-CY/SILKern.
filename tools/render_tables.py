@@ -16,8 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "evidence"
-#: Where the cost was measured, and the arm of SILKern that the table and the chart show for it.
-DEVICES = {"apple-m5-max": "silkern", "nvidia-l4": "silkern_tensor_cores"}
+#: Where the cost was measured.
+DEVICES = "apple-m5-max", "nvidia-l4"
 #: A number in a document, or the sign for one whose record is still missing.
 NUMBER = r"(?:\d+(?:\.\d+)?|…)"
 
@@ -27,20 +27,20 @@ def record(name: str) -> dict:
 
 
 def layers(device: str, kind: str = "layer") -> list[tuple[str, int, dict[str, float]]]:
-    """Model, queries, and the microseconds of every arm. ``shown`` is SILKern in table and chart."""
+    """Model, queries, and the microseconds of every arm. ``shown`` is SILKern in the chart."""
     rows = []
     for row in record(f"cost-{device}")[kind]:
         us = {name: arm["us"] for name, arm in row["arms"].items()}
-        rows.append((row["model"], row["batch"], {**us, "shown": us[DEVICES[device]]}))
+        rows.append((row["model"], row["batch"], {**us, "shown": us["silkern_one_kind"]}))
     return rows
 
 
 def layer_table() -> str:
-    lines = ["| Model | Queries | Apple M5 Max | NVIDIA L4 | L4, own arithmetic |",
-             "|---|---:|---:|---:|---:|"]
+    lines = ["| Model | Queries | Apple M5 Max | portable | NVIDIA L4 | portable |",
+             "|---|---:|---:|---:|---:|---:|"]
     for (model, queries, apple), (_, _, nvidia) in zip(*map(layers, DEVICES), strict=True):
-        cells = (f"{us['gather']:.0f} → {us['shown']:.0f}" for us in (apple, nvidia))
-        lines.append("| " + " | ".join([model, str(queries), *cells, f"{nvidia['silkern']:.0f}"]) + " |")
+        cells = (f"{us['gather']:.0f} → {us['shown']:.0f} | {us['silkern']:.0f}" for us in (apple, nvidia))
+        lines.append("| " + " | ".join([model, str(queries), *cells]) + " |")
     return "\n".join(lines)
 
 
@@ -73,12 +73,12 @@ def spread() -> str:
     return f"half of the evaluations lie within {apple} % of it on the M5 Max and within {nvidia} % on the L4"
 
 
-def own_arithmetic() -> str:
-    """SILKern's own arithmetic on the L4, against tensor cores and against gathering first."""
-    rows = [us for _, _, us in layers("nvidia-l4")]
-    return (f"SILKern's own arithmetic takes up to {_more([us['silkern'] / us['shown'] for us in rows])} % "
-            f"longer than tensor cores, and is {_span([us['gather'] / us['silkern'] for us in rows])} "
-            "as fast as gathering first")
+def by_default() -> str:
+    """SILKern with the same bits on both GPUs, against ``portable=False`` and against gathering first."""
+    apple, nvidia = ([us for _, _, us in layers(device)] for device in DEVICES)
+    longer = [_more([us["silkern"] / us["shown"] for us in rows]) for rows in (apple, nvidia)]
+    return (f"By default, SILKern takes up to {longer[0]} % longer on the M5 Max and up to {longer[1]} % on the L4. "
+            f"It is still {_span([us['gather'] / us['silkern'] for us in apple + nvidia])} as fast as gathering first")
 
 
 def narrowed() -> str:
@@ -129,7 +129,7 @@ def quotes() -> dict[str, list[str]]:
             f"Qwen3-1.7B answers {requests} problems from MATH-500",
             f"attends only to the {decoded['width']} tokens with the largest attention logits", *text,
             f"the fastest decoding step takes at most {step} % longer",
-            *setting(), layer_table(), spread(), own_arithmetic(), narrowed(), closest(), latent()],
+            *setting(), layer_table(), spread(), by_default(), narrowed(), closest(), latent()],
         "evidence/README.md": [
             f"--steps {steps} --output FILE", f"of which the first {requests} are used"],
     }

@@ -110,7 +110,7 @@ def test_every_device_that_the_report_names_passed() -> None:
         conformance = record(f"conformance-{device}")
         checks = [cell["checks"] for cell in conformance["cells"]]
         assert conformance["ok"] and len(checks) == 2 * len(MATRIX)
-        assert device == "apple-m5-max" or any("tensor_cores" in names for names in checks)
+        assert any("one_kind" in names for names in checks)
 
 
 def test_the_evidence_is_complete_and_of_this_major_version() -> None:

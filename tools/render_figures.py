@@ -271,7 +271,7 @@ def render_system() -> None:
         s.arrow([(middle, 160), (a, 160), (a, 229)], "flow", radius=8)
         s.arrow([(a, 493), (a, 533)], "flow")
     _box(s, middle, 534, WIDE - 80, [("combine:   ", ""), *formula(
-        "m = max_r m_r,   N = Σ_r exp(m_r − m) N_r,   Z = Σ_r exp(m_r − m) Z_r,   y = N / Z")])
+        "m = max_r m_r,   N = Σ_r exp2(m_r − m) N_r,   Z = Σ_r exp2(m_r − m) Z_r,   y = N / Z")])
     s.arrow([(middle, 569), (middle, 589)], "flow")
     s.text(middle, 609, [("output ", ""), *formula("y"), (", the same bits on 1 to 32 ranks", "")],
            anchor="middle")
@@ -289,8 +289,8 @@ def render_system() -> None:
     n.arrow([(a, 857), (a, 895)], "flow")
     n.rect(left, 896, right - left, 84, "kernel", rx=6)
     n.text(middle, 919, [("combine:   ", ""), *formula("m = max_r m_r,   y = N / Z")], anchor="middle")
-    n.text(middle, 945, formula("N = Σ_r exp(m_r − m) N_r"), anchor="middle")
-    n.text(middle, 970, formula("Z = Σ_r exp(m_r − m) Z_r"), anchor="middle")
+    n.text(middle, 945, formula("N = Σ_r exp2(m_r − m) N_r"), anchor="middle")
+    n.text(middle, 970, formula("Z = Σ_r exp2(m_r − m) Z_r"), anchor="middle")
     n.arrow([(middle, 981), (middle, 1001)], "flow")
     n.text(middle, 1022, [("output ", ""), *formula("y"), (", the same bits on 1 to 32 ranks", "")],
            anchor="middle")
@@ -407,8 +407,9 @@ def _tokens(s: Figure, x: float, y: float, name: str, *, runs: bool = False) -> 
 
 def _weights(s: Figure, x: float, y: float, width: float, height: float) -> None:
     s.rect(x, y, width, height, "kernel", rx=6)
-    s.text(x + width / 2, y + height / 2 - 8, formula("m′ = max(m, z_1, …, z_8)"), anchor="middle")
-    s.text(x + width / 2, y + height / 2 + 20, formula("w_i = exp(z_i − m′)"), anchor="middle")
+    for line, below in (("exp(z_i) = p_i exp2(n_i)", -22), ("m′ = max(m, n_1, …, n_8)", 6),
+                        ("w_i = p_i exp2(n_i − m′)", 34)):
+        s.text(x + width / 2, y + height / 2 + below, formula(line), anchor="middle")
 
 
 def _logits(s: Figure, x: float, y: float, gap: float) -> float:
@@ -428,12 +429,12 @@ def _logits(s: Figure, x: float, y: float, gap: float) -> float:
 
 
 def _values(s: Figure, x: float, y: float, *, side: int = 1) -> None:
-    """The running values pass eight tokens, one after the other. ``side`` is where the sum is named."""
+    """The running values pass eight tokens, one after the other. ``side`` is where they are named."""
     center = x + 4 * RUN
     _strip(s, center, y - 56, [(None, None)] * 8, RUN, HEIGHT)
     s.text(x - 10, y - 38, formula("N"), anchor="end")
     s.arrow([(center, y - 30), (center, y - 1)], "flow")
-    s.text(center + 12, y - 9, formula("× exp(m − m′)"))
+    s.text(center + 12 * side, y - 9, formula("× exp2(m − m′)"), anchor="start" if side > 0 else "end")
     _tokens(s, x, y, "v", runs=True)
     s.arrow([(center, y + 8 * HEIGHT + 1), (center, y + 8 * HEIGHT + 35)], "flow")
     s.text(center + 12 * side, y + 8 * HEIGHT + 24, formula("+ w_1 v_1 + … + w_8 v_8"),
@@ -446,13 +447,14 @@ def render_attend() -> None:
     title = "How attend adds eight tokens of a chain"
     description = (
         "The query and the keys of eight tokens are cut into 32 runs of channels. Every run is summed "
-        "on its own, and the 32 sums of a token fold into its logit z. The peak m becomes the largest "
-        "logit so far, and a token's weight w is the exponential of its logit minus the peak. The "
+        "on its own, and the 32 sums of a token fold into its logit z. The exponential of a logit is a "
+        "number p near 1 times a power of two, whose exponent n is an integer. The peak m becomes the "
+        "largest n so far, and a token's weight w is p times two to the power of n minus the peak. The "
         "running values N are scaled to the new peak, then take in the weighted values of the eight "
         "tokens one after another. The running weight Z is scaled in the same way and takes in the "
         "sum of the eight weights."
     )
-    total = formula("Z′ = fma(Z, exp(m − m′), w_1 + … + w_8)")
+    total = formula("Z′ = fma(Z, exp2(m − m′), w_1 + … + w_8)")
     s = Figure(WIDE, 380, title, description, ATTEND_CSS)
     top, gap = 92, 34
     middle = top + 4 * HEIGHT
@@ -467,15 +469,15 @@ def render_attend() -> None:
     _values(s, right + 66, top)
     s.save("fig-attend.svg")
 
-    n = Figure(NARROW, 806, title, description, ATTEND_CSS)
+    n = Figure(NARROW, 834, title, description, ATTEND_CSS)
     right = _logits(n, 38, top, 22)
     n.arrow([(right - 23, top + 8 * HEIGHT + 1), (right - 23, 339)], "flow")
-    _weights(n, 24, 340, right - 24, 68)
-    n.arrow([(63, 409), (63, 497)], "flow")
-    _tokens(n, 40, 498, "w")
-    n.arrow([(87, 498 + 4 * HEIGHT), (right - 8 * RUN - 1, 498 + 4 * HEIGHT)], "flow")
-    _values(n, right - 8 * RUN, 498, side=-1)
-    n.text(NARROW / 2, 790, total, anchor="middle")
+    _weights(n, 24, 340, right - 24, 96)
+    n.arrow([(63, 437), (63, 525)], "flow")
+    _tokens(n, 40, 526, "w")
+    n.arrow([(87, 526 + 4 * HEIGHT), (right - 8 * RUN - 1, 526 + 4 * HEIGHT)], "flow")
+    _values(n, right - 8 * RUN, 526, side=-1)
+    n.text(NARROW / 2, 818, total, anchor="middle")
     n.save("fig-attend-narrow.svg")
 
 

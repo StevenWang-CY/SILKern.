@@ -239,7 +239,8 @@ def _divide(
 
     A launch has ``blocks`` groups of ``members`` heads that read the same keys, and a SIMD group
     hands ``message`` bytes to another for each head. The more work a SIMD group gets, the more of it
-    is shared, but no core should wait for work. What the caller has decided stays as it is.
+    is shared, but no core should wait for work. What the caller has decided stays as it is, except
+    that fewer heads go together if the memory of a threadgroup is too small for so many.
     """
     busy = _BUSY.get(_architecture()[1], _BUSY_ELSEWHERE)
     meeting = _LARGE_MEETING if _large_threadgroups() else _MEETING
@@ -259,10 +260,14 @@ def _divide(
     together = shared or (2 if wide else 4)
     while together > members:
         together //= 2
+    fewest = least(chains or CHAINS)
     if chains is None:  # Few parts can need SIMD groups that take both chains.
         apart = wide or launched(together, CHAINS) < busy
         chains = 1 if apart and (parts is None or parts >= least(1)) else CHAINS
     if shared is None:
+        # Of six heads, four at a time would compute the last one three times over.
+        if together > 2 and 2 * math.ceil(members / 2) <= 3 * math.ceil(members / 4):
+            together = 2
         while together > 1 and launched(together, chains) < (
             busy if together > 2 or wide else busy // 2
         ):
@@ -273,8 +278,8 @@ def _divide(
         large = wide or 2 * launched(together, chains) >= 3 * busy
         parts = 1 if segments <= (4 if large else 8) else 8 if large and segments > 16 else 4
         parts = max(parts, least(chains))
-    elif not least(chains) <= parts <= segments or parts & (parts - 1):
-        raise SilkernError(f"parts must be a power of two from {least(chains)} to {segments}")
+    elif not fewest <= parts <= segments or parts & (parts - 1):
+        raise SilkernError(f"parts must be a power of two from {fewest} to {segments}")
     meetings = max(1, segments * CHAINS // chains // parts // 2)
     while meetings * together * message > _THREADGROUP_BYTES:
         together //= 2
@@ -289,6 +294,7 @@ def attend_mlx(
     counts: mx.array,
     *,
     scale: float | None = None,
+    portable: bool = True,
     parts: int | None = None,
     shared: int | None = None,
     chains: int | None = None,
@@ -301,6 +307,10 @@ def attend_mlx(
     are assigned to groups in order. Both dimensions must be multiples of 32.
     ``slots`` and ``counts`` come from :func:`localize_mlx`. Pass the whole cache: MLX
     copies a slice of it whose rows are not contiguous before any kernel can read it.
+
+    By default the result has the reference's bits, on every kind of GPU. ``portable=False`` is
+    faster if all ranks have GPUs of one kind: an instruction of the GPU computes the exponentials.
+    The output then has the same bits on every number of ranks, but not those of the reference.
 
     ``parts`` is how many subtrees to leave for :func:`combine_mlx`, ``shared`` how many
     heads that read the same keys, 1, 2 or 4, a threadgroup reduces at once if it can, and
@@ -338,7 +348,8 @@ def attend_mlx(
                 mx.array(key_dim**-0.5 if scale is None else scale, dtype=mx.float32)],
         template=[("SHARED", shared), ("KEY_DIM", key_dim), ("VALUE_DIM", value_dim),
                   ("CHAINS", chains), ("MEETINGS", max(1, units // parts // 2)),
-                  ("LARGE", cache_size * groups * max(key_dim, value_dim) > _ADDRESSABLE)],
+                  ("LARGE", cache_size * groups * max(key_dim, value_dim) > _ADDRESSABLE),
+                  ("PORTABLE", bool(portable))],
         grid=(32 * units, blocks, batch), threadgroup=(32 * units // parts, 1, 1),
         output_shapes=[(parts, batch, heads, value_dim), (parts, batch, heads), (parts, batch, heads)],
         output_dtypes=[mx.float32] * 3, stream=target,

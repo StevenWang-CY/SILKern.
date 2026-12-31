@@ -49,7 +49,7 @@ def test_how_the_work_is_divided_changes_no_bit(value_dim) -> None:
         assert torch.equal(_attention(keys, values, **options), default), options
     for options, message in (
         ({"shared": 3}, "1, 2, 4 or 8"), ({"parts": 4}, "from 8 to 64"), ({"parts": 24}, "power of two"),
-        ({"parts": 8.0}, "integer"), ({"tensor_cores": True}, "in float16"),
+        ({"parts": 8.0}, "integer"), ({"portable": False}, "in float16"),
     ):
         with pytest.raises(SilkernError, match=message):
             _attention(keys, values, **options)
@@ -126,3 +126,13 @@ def test_malformed_selections_are_refused(change) -> None:
         localize_cuda(*(
             torch.tensor(x, dtype=torch.float32 if x == [[0.0]] else torch.int32).cuda()
             for x in arrays.values()), **options)
+
+
+def test_malformed_partials_are_refused() -> None:
+    values, weight = _zeros(2, 1, 2, 32), _zeros(2, 1, 2)
+    good = Partial(values, weight, weight.clone())
+    assert torch.equal(combine_cuda(good), combine_cuda([good]))
+    for bad in (good._replace(values=values.half()), good._replace(weight=weight.half()), good._replace(peak=weight[:1]),
+                good._replace(weight=values), good._replace(peak=None), Partial(values[:1], weight[:1], weight[:1])):
+        with pytest.raises(SilkernError):
+            combine_cuda([good, bad])
