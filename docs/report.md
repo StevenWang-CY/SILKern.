@@ -113,9 +113,10 @@ lanes, where 32 separate folds would take 160.
 
 **Identical bits.** The [conformance suite](../silkern/verify.py) covers thirteen geometries, with 1
 to 16384 selected tokens, three data types and up to 32 ranks, each with block tables of its own.
-Every slot that holds no token is NaN, so a wrong address cannot pass. An Apple M5 Max, an NVIDIA T4
-and an NVIDIA L4 return the reference's bits in every case, however the work is divided. With
-`portable=False`, each of the three returns the same bits on any number of ranks. On Apple silicon,
+Every slot that holds no token is NaN, so a wrong address cannot pass. An Apple M5 Max and eight NVIDIA
+GPUs of seven generations return the reference's bits in every case, however the work is divided: a
+GTX 1080 Ti, a Titan V, a T4, an RTX 3070, an A100, an L4, an H200 and an RTX 5060 Ti. With
+`portable=False`, each of the nine returns the same bits on any number of ranks. On Apple silicon,
 [separate processes](guide.md#several-ranks) that gather their partial results through a collective also
 agree to the bit.
 
@@ -123,7 +124,7 @@ agree to the bit.
 the problem, each layer attends only to the 128 tokens with the largest attention logits. The runs
 share everything outside attention, so the way it is summed is their only difference. With one sum
 per rank, at least 58 of the 64 generations change within 384 tokens. With SILKern none does, and the
-fastest decoding step takes at most 10 % longer.
+fastest decoding step takes at most 3 % longer.
 
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-text-narrow.svg">
@@ -147,31 +148,31 @@ those of any GPU:
 
 | Model | Queries | Apple M5 Max | portable | NVIDIA L4 | portable |
 |---|---:|---:|---:|---:|---:|
-| Qwen4-35B-A3B | 1 | … → … | … | … → … | … |
-| Qwen4-35B-A3B | 8 | … → … | … | … → … | … |
-| Qwen3.8-Flash-Next | 1 | … → … | … | … → … | … |
-| Qwen3.8-Flash-Next | 8 | … → … | … | … → … | … |
-| Naive-N0.5-Flash | 1 | … → … | … | … → … | … |
-| Naive-N0.5-Flash | 8 | … → … | … | … → … | … |
-| Qwen3-1.7B | 1 | … → … | … | … → … | … |
-| Qwen3-1.7B | 8 | … → … | … | … → … | … |
-| Qwen3-8B | 1 | … → … | … | … → … | … |
-| Qwen3-8B | 8 | … → … | … | … → … | … |
-| Llama-3.3-70B | 1 | … → … | … | … → … | … |
-| Llama-3.3-70B | 8 | … → … | … | … → … | … |
+| Qwen4-35B-A3B | 1 | 43 → 26 | 26 | 43 → 27 | 27 |
+| Qwen4-35B-A3B | 8 | 230 → 99 | 100 | 277 → 154 | 159 |
+| Qwen3.8-Flash-Next | 1 | 49 → 32 | 33 | 44 → 27 | 30 |
+| Qwen3.8-Flash-Next | 8 | 260 → 115 | 115 | 284 → 158 | 175 |
+| Naive-N0.5-Flash | 1 | 63 → 35 | 36 | 173 → 31 | 36 |
+| Naive-N0.5-Flash | 8 | 366 → 150 | 145 | 1215 → 195 | 224 |
+| Qwen3-1.7B | 1 | 54 → 33 | 33 | 62 → 42 | 41 |
+| Qwen3-1.7B | 8 | 400 → 145 | 145 | 733 → 282 | 283 |
+| Qwen3-8B | 1 | 57 → 35 | 35 | 62 → 42 | 42 |
+| Qwen3-8B | 8 | 401 → 154 | 154 | 742 → 286 | 291 |
+| Llama-3.3-70B | 1 | 68 → 37 | 36 | 64 → 43 | 47 |
+| Llama-3.3-70B | 8 | 482 → 168 | 173 | 749 → 296 | 314 |
 
 Every layer reads a cache of its own, as in a model, so keys and values come from memory and not from the
 GPU's own cache. They are in float16 on the M5 Max and in bfloat16 on the L4, all on one rank. A time is
 what one more layer adds to a sequence of them on Apple silicon, and a layer's share of a captured graph
-on CUDA. The table has the median, and half of the evaluations lie within … % of it on the M5 Max and
-within … % on the L4.
+on CUDA. The table has the median, and half of the evaluations lie within 5 % of it on the M5 Max and
+within 4 % on the L4.
 
-By default, SILKern takes up to … % longer on the M5 Max and up to … % on the L4. It is still … to … times
+By default, SILKern takes up to 3 % longer on the M5 Max and up to 15 % on the L4. It is still 1.4 to 5.4 times
 as fast as gathering first, and both GPUs return the same bits.
 
 MLX LM's call has one query for every head. It can be faster to pass the heads that share a key as the
 queries of one head. This gains most for Naive-N0.5-Flash with 8 queries, where SILKern's lead shrinks
-from … to … times on the M5 Max and from … to … times on the L4. SILKern is still … to … times as fast as
+from 2.4 to 1.8 times on the M5 Max and from 6.2 to 2.3 times on the L4. SILKern is still 1.5 to 3.3 times as fast as
 the faster of the two calls.
 
 ## Related work
@@ -204,8 +205,8 @@ by adding integers [[14]](#references).
   FlashInfer use tensor cores as well and can be faster than SILKern.
 - The kernels are made for grouped queries, where up to about 16 heads share a key. Where dozens of
   heads do, as in multi-head latent attention, it can be faster to gather the rows and to multiply all
-  heads at once. With 128 heads on one key and 8 queries, that takes … % of SILKern's time on the M5 Max
-  and … % on the L4.
+  heads at once. With 128 heads on one key and 8 queries, that takes 26 % of SILKern's time on the M5 Max
+  and 63 % on the L4.
 - Another GPU can differ from the three that were checked. Run
   [`silkern-verify`](guide.md#check-your-own-machine) on yours.
 

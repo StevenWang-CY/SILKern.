@@ -106,8 +106,13 @@ def test_a_document_keeps_its_words_and_has_to_have_them() -> None:
 
 
 def test_every_device_that_the_report_names_passed() -> None:
-    for device in ("apple-m5-max", "nvidia-t4", "nvidia-l4"):
+    devices = [path.stem.removeprefix("conformance-") for path in EVIDENCE.glob("conformance-*.json")]
+    report = " ".join((ROOT / "docs" / "report.md").read_text().lower().split())
+    assert len(devices) == 9  # An M5 Max and eight GPUs by NVIDIA.
+    for device in devices:
         conformance = record(f"conformance-{device}")
+        name = re.sub(r"apple |nvidia |tesla |geforce |-sxm4.*| nvl", "", conformance["device"].lower())
+        assert name in report
         checks = [cell["checks"] for cell in conformance["cells"]]
         assert conformance["ok"] and len(checks) == 2 * len(MATRIX)
         assert any("one_kind" in names for names in checks)

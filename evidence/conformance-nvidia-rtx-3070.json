@@ -1,0 +1,788 @@
+{
+  "backend": "cuda",
+  "device": "NVIDIA GeForce RTX 3070",
+  "cells": [
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 1,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 1,
+        "batch": 3,
+        "heads": 2,
+        "groups": 1,
+        "key_dim": 32,
+        "value_dim": 32,
+        "dtype": "float32",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 7,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 32,
+        "batch": 17,
+        "heads": 4,
+        "groups": 2,
+        "key_dim": 32,
+        "value_dim": 64,
+        "dtype": "float32",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 33,
+        "block_size": 8,
+        "interleave": 4,
+        "strands": 4,
+        "batch": 3,
+        "heads": 8,
+        "groups": 1,
+        "key_dim": 192,
+        "value_dim": 160,
+        "dtype": "float32",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 40,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 32,
+        "batch": 2,
+        "heads": 16,
+        "groups": 2,
+        "key_dim": 256,
+        "value_dim": 256,
+        "dtype": "float16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 60,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 2,
+        "batch": 1,
+        "heads": 9,
+        "groups": 1,
+        "key_dim": 576,
+        "value_dim": 512,
+        "dtype": "bfloat16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 255,
+        "block_size": 32,
+        "interleave": 32,
+        "strands": 16,
+        "batch": 3,
+        "heads": 3,
+        "groups": 1,
+        "key_dim": 32,
+        "value_dim": 32,
+        "dtype": "bfloat16",
+        "max_ranks": 4
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 257,
+        "block_size": 64,
+        "interleave": 2,
+        "strands": 32,
+        "batch": 3,
+        "heads": 8,
+        "groups": 2,
+        "key_dim": 32,
+        "value_dim": 32,
+        "dtype": "float16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 300,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 4,
+        "batch": 3,
+        "heads": 8,
+        "groups": 1,
+        "key_dim": 128,
+        "value_dim": 128,
+        "dtype": "float16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 300,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 4,
+        "batch": 2,
+        "heads": 8,
+        "groups": 1,
+        "key_dim": 256,
+        "value_dim": 256,
+        "dtype": "bfloat16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 513,
+        "block_size": 64,
+        "interleave": 1,
+        "strands": 32,
+        "batch": 3,
+        "heads": 2,
+        "groups": 1,
+        "key_dim": 128,
+        "value_dim": 96,
+        "dtype": "bfloat16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 2048,
+        "block_size": 64,
+        "interleave": 1,
+        "strands": 32,
+        "batch": 2,
+        "heads": 2,
+        "groups": 1,
+        "key_dim": 64,
+        "value_dim": 64,
+        "dtype": "bfloat16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 4097,
+        "block_size": 64,
+        "interleave": 1,
+        "strands": 32,
+        "batch": 2,
+        "heads": 1,
+        "groups": 1,
+        "key_dim": 32,
+        "value_dim": 32,
+        "dtype": "float16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "row_stable",
+      "geometry": {
+        "width": 16384,
+        "block_size": 64,
+        "interleave": 1,
+        "strands": 8,
+        "batch": 1,
+        "heads": 1,
+        "groups": 1,
+        "key_dim": 32,
+        "value_dim": 32,
+        "dtype": "float32",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 1,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 1,
+        "batch": 3,
+        "heads": 2,
+        "groups": 1,
+        "key_dim": 32,
+        "value_dim": 32,
+        "dtype": "float32",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 7,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 32,
+        "batch": 17,
+        "heads": 4,
+        "groups": 2,
+        "key_dim": 32,
+        "value_dim": 64,
+        "dtype": "float32",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 33,
+        "block_size": 8,
+        "interleave": 4,
+        "strands": 4,
+        "batch": 3,
+        "heads": 8,
+        "groups": 1,
+        "key_dim": 192,
+        "value_dim": 160,
+        "dtype": "float32",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 40,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 32,
+        "batch": 2,
+        "heads": 16,
+        "groups": 2,
+        "key_dim": 256,
+        "value_dim": 256,
+        "dtype": "float16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 60,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 2,
+        "batch": 1,
+        "heads": 9,
+        "groups": 1,
+        "key_dim": 576,
+        "value_dim": 512,
+        "dtype": "bfloat16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 255,
+        "block_size": 32,
+        "interleave": 32,
+        "strands": 16,
+        "batch": 3,
+        "heads": 3,
+        "groups": 1,
+        "key_dim": 32,
+        "value_dim": 32,
+        "dtype": "bfloat16",
+        "max_ranks": 4
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 257,
+        "block_size": 64,
+        "interleave": 2,
+        "strands": 32,
+        "batch": 3,
+        "heads": 8,
+        "groups": 2,
+        "key_dim": 32,
+        "value_dim": 32,
+        "dtype": "float16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 300,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 4,
+        "batch": 3,
+        "heads": 8,
+        "groups": 1,
+        "key_dim": 128,
+        "value_dim": 128,
+        "dtype": "float16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 300,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 4,
+        "batch": 2,
+        "heads": 8,
+        "groups": 1,
+        "key_dim": 256,
+        "value_dim": 256,
+        "dtype": "bfloat16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 513,
+        "block_size": 64,
+        "interleave": 1,
+        "strands": 32,
+        "batch": 3,
+        "heads": 2,
+        "groups": 1,
+        "key_dim": 128,
+        "value_dim": 96,
+        "dtype": "bfloat16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 2048,
+        "block_size": 64,
+        "interleave": 1,
+        "strands": 32,
+        "batch": 2,
+        "heads": 2,
+        "groups": 1,
+        "key_dim": 64,
+        "value_dim": 64,
+        "dtype": "bfloat16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 4097,
+        "block_size": 64,
+        "interleave": 1,
+        "strands": 32,
+        "batch": 2,
+        "heads": 1,
+        "groups": 1,
+        "key_dim": 32,
+        "value_dim": 32,
+        "dtype": "float16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "one_kind": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    },
+    {
+      "backend": "tiled_stable",
+      "geometry": {
+        "width": 16384,
+        "block_size": 64,
+        "interleave": 1,
+        "strands": 8,
+        "batch": 1,
+        "heads": 1,
+        "groups": 1,
+        "key_dim": 32,
+        "value_dim": 32,
+        "dtype": "float32",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true,
+        "replay": true,
+        "allocation": true,
+        "guards": true
+      },
+      "error": null
+    }
+  ],
+  "skipped": null,
+  "metadata": {
+    "silkern": "4.0.0",
+    "python": "3.12.3",
+    "platform": "Linux-5.15.0-202-generic-x86_64-with-glibc2.39",
+    "seed": 0,
+    "torch": "2.14.1+cu130",
+    "triton": "3.8.0"
+  },
+  "ok": true
+}

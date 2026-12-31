@@ -51,7 +51,7 @@ partial results takes no exponential and rounds nothing but the sum.
 - The cost records hold the median and the quartiles of all evaluations. They used to hold the fastest
   one and the median.
 - The cost on NVIDIA GPUs is measured on an L4 with a cache in bfloat16, and no longer on a T4.
-  Conformance is recorded on an M5 Max, a T4 and an L4.
+  Conformance is recorded on an M5 Max and on eight NVIDIA GPUs, from Pascal to Hopper and Blackwell.
 
 ## 3.2.0 — 2026-12-30
 

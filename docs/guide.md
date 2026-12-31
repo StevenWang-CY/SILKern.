@@ -91,6 +91,9 @@ if mx.metal.is_available():
 python -m pip install "silkern[gpu] @ https://github.com/StevenWang-CY/SILKern./releases/download/v4.0.0/silkern-4.0.0-py3-none-any.whl"
 ```
 
+PyTorch's usual build starts with Turing. For GPUs of the Pascal and Volta generations, install its build
+for CUDA 12.6 first.
+
 Every function takes `out=`, the buffers to write into. A call that receives them allocates
 nothing, so the three steps can be captured in one CUDA graph and replayed. Only a list of partial
 results is copied into one tensor before `combine_cuda` can read it.

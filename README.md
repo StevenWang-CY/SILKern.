@@ -71,8 +71,8 @@ gathering [can be faster](docs/report.md#limits).
 
 **It uses what a GPU does best.** With `portable=False`, as in the figure, SILKern takes its sums from the
 tensor cores of an NVIDIA GPU, and its exponentials from an instruction of an Apple GPU. The output still
-has the same bits on any number of ranks, if all of them have the same kind of GPU. By default, Apple GPUs
-and different NVIDIA GPUs [agree as well](docs/report.md#method).
+has the same bits on any number of ranks, if all of them have the same kind of GPU. By default, an Apple
+GPU and [eight NVIDIA GPUs of seven generations](docs/report.md#results) agree as well.
 
 The [report](docs/report.md) explains the method, the measurements and their limits.
 

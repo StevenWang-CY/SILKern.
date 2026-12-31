@@ -6,7 +6,7 @@ it was made with. The report's table and its two charts are drawn from these fil
 | Record | Contents | Command |
 |---|---|---|
 | `conformance-apple-m5-max.json` | The conformance suite on Metal, and its localization checks for MLX on the CPU | `silkern-verify-mlx --json` |
-| `conformance-nvidia-t4.json`, `conformance-nvidia-l4.json` | The conformance suite for both CUDA localizers, with graph replay, allocation and guarded buffers | `silkern-verify --json` |
+| `conformance-nvidia-gtx-1080-ti.json`, `conformance-nvidia-titan-v.json`, `conformance-nvidia-t4.json`, `conformance-nvidia-rtx-3070.json`, `conformance-nvidia-a100.json`, `conformance-nvidia-l4.json`, `conformance-nvidia-h200.json`, `conformance-nvidia-rtx-5060-ti.json` | The conformance suite for both CUDA localizers, with graph replay, allocation and guarded buffers | `silkern-verify --json` |
 | `cost-apple-m5-max.json` | Microseconds per layer on Apple silicon, with SILKern and with MLX: the median and the quartiles | `python -m bench.apple --output FILE` |
 | `cost-nvidia-l4.json` | The same on CUDA, with SILKern and with PyTorch | `python -m bench.cuda --output FILE` |
 | `decode-qwen3-1.7b.json` | After each token, how many generations are still identical to one rank, and the seconds of a step | `python -m bench.decode MODEL PROMPTS --steps 384 --output FILE` |
