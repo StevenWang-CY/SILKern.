@@ -20,17 +20,21 @@ from silkern.reference import CHAINS, LANES, Partial, check_attention
 if TYPE_CHECKING:
     from torch import Tensor
 
-#: Up to this many rows leave a GPU half empty, and it is faster if several programs share a row.
-FEW_ROWS = 16
-#: Widest row localized in one launch, and widest one if rows are few. Wider rows, or an explicit
-#: ``tile_size``, take three.
-ROW_PROGRAM, SHARED_ROW_PROGRAM = 4096, 8192
+#: Up to this many strands, of all rows together, each get a program of their own.
+FEW_PROGRAMS = 32
+#: Up to this many rows, or wide rows, leave a GPU half empty. It is faster if several programs share one.
+FEW_ROWS, FEW_WIDE_ROWS = 16, 4
+#: Widest row localized in one launch, and widest one if rows are few and have at least so many strands.
+#: Wider rows, or an explicit ``tile_size``, take three.
+ROW_PROGRAM, SHARED_ROW_PROGRAM, WIDE_ROW_STRANDS = 4096, 8192, 16
 TILE_SIZES = (64, 128, 256, 512, 1024, 2048, 4096)
 DEFAULT_TILE = 1024
 #: Chains one program reduces at most.
 _MAX_LEAVES = 8
-#: Warps that keep one SM busy with SILKern's own arithmetic.
-_BUSY = 5
+#: So many warps have to wait for each SM before a program of the fixed operations takes more work.
+_BUSY = 20
+#: So many programs has each SM to have before one of them takes four, or two, chains to tensor cores.
+_BUSY_CORES = {4: 4.5, 2: 1.0}
 #: For the float kernels. They leave nothing to fuse; this forbids it as well.
 _EXACT = {"enable_fp_fusion": False}
 
@@ -111,6 +115,26 @@ if triton is not None:
         # The last program knows where the survivors end.
         last = turn == tl.num_programs(1) - 1
         tl.store(slots + row * width + column, -1, mask=inside & (column >= kept) & last)
+
+    @_varying
+    def _localize_strand(req_ids, table, tokens, slots, counts, width, requests, blocks, rank,
+                         COLUMNS: tl.constexpr, BLOCK_SIZE: tl.constexpr, RANKS: tl.constexpr,
+                         INTERLEAVE: tl.constexpr, SEGMENTS: tl.constexpr, SPLIT: tl.constexpr):
+        """Every program places the survivors of one segment, behind those of the segments before it."""
+        row, turn = tl.program_id(0).to(tl.int64), tl.program_id(1)
+        column = tl.arange(0, COLUMNS)
+        inside = column < width
+        slot, segment, valid = _map(
+            tokens + row * width, table, tl.load(req_ids + row), column, inside, requests, blocks,
+            rank, BLOCK_SIZE, RANKS, INTERLEAVE, SEGMENTS, SPLIT)
+        here = valid & (segment == turn)
+        kept = tl.sum(tl.where(valid & (segment < turn), 1, 0), axis=0)
+        running = tl.cumsum(tl.where(here, 1, 0), axis=0)
+        total = tl.max(running, axis=0)
+        tl.store(counts + row * SEGMENTS + turn, total)
+        tl.store(slots + row * width + kept + running - 1, slot, mask=here)
+        last = turn == SEGMENTS - 1  # The last program knows where the survivors end.
+        tl.store(slots + row * width + column, -1, mask=inside & (column >= kept + total) & last)
 
     @_varying
     def _count_tiles(req_ids, table, tokens, offsets, width, requests, blocks, rank, tiles,
@@ -381,17 +405,24 @@ if triton is not None:
         tl.store(out_weight + item, weight)
         tl.store(out_peak + item, peak)
 
-    @triton.jit(do_not_specialize=["items"])
-    def _combine(values, weights, peaks, out_values, out_weight, out_peak, items,
+    @triton.jit(do_not_specialize=["batch", "heads"])
+    def _combine(values, weights, peaks, out_values, out_weight, out_peak, batch, heads,
                  DIM: tl.constexpr, CHANNELS: tl.constexpr, LEAVES: tl.constexpr,
-                 LEVELS: tl.constexpr, NORMALIZE: tl.constexpr):
-        """Fold all partial results of one head in half until one is left."""
+                 LEVELS: tl.constexpr, NORMALIZE: tl.constexpr, RECEIVED: tl.constexpr,
+                 SEND: tl.constexpr):
+        """Fold all partial results of one head in half until one is left.
+
+        In a message, the numbers of one head and query lie together, and heads come before queries.
+        """
         item = tl.program_id(0).to(tl.int64)
+        turned = item % heads * batch + item // heads
         leaf, channel = tl.arange(0, LEAVES), tl.arange(0, CHANNELS)
-        at = leaf.to(tl.int64) * items + item
-        total = tl.load(values + at[:, None] * DIM + channel[None, :],
+        at = leaf.to(tl.int64) * (batch * heads) + (turned if RECEIVED else item)
+        STEP: tl.constexpr = DIM + 2 if RECEIVED else DIM
+        NEXT: tl.constexpr = DIM + 2 if RECEIVED else 1
+        total = tl.load(values + at[:, None] * STEP + channel[None, :],
                         mask=channel[None, :] < DIM, other=0.0)
-        weight, peak = tl.load(weights + at), tl.load(peaks + at)
+        weight, peak = tl.load(weights + at * NEXT), tl.load(peaks + at * NEXT)
         for level in tl.static_range(LEVELS):
             a, b = tl.split(tl.permute(
                 tl.reshape(total, (2, LEAVES >> (level + 1), CHANNELS)), (1, 2, 0)))
@@ -405,10 +436,14 @@ if triton is not None:
             safe = tl.where(weight == 0.0, 1.0, weight)
             total = tl.where(
                 weight == 0.0, 0.0, tl.fdiv(_settle(total), safe, ieee_rounding=True))
+        elif SEND:
+            tl.store(out_weight + turned * (DIM + 2), weight)
+            tl.store(out_peak + turned * (DIM + 2), peak)
         else:
             tl.store(out_weight + item, weight)
             tl.store(out_peak + item, peak)
-        tl.store(out_values + item * DIM + channel, total, mask=channel < DIM)
+        to = turned * (DIM + 2) if SEND else item * DIM
+        tl.store(out_values + to + channel, total, mask=channel < DIM)
 
 
 def _load_torch() -> Any:
@@ -497,10 +532,10 @@ def localize_cuda(
 
     Takes contiguous int32 CUDA tensors and returns int32 ``(slots, counts)`` exactly as
     :func:`silkern.localize_reference` does. Rows up to 4096 wide take one launch, with one
-    program for each row. When rows are few, a program takes four strands of one, and rows may be
-    8192 wide. Wider rows, or any row when ``tile_size`` is given, are counted, scanned and
-    scattered in tiles of ``tile_size`` columns, 1024 by default. That needs a ``workspace``; see
-    :func:`workspace_shape`. ``out`` and ``workspace`` are allocated when omitted.
+    program for each row. When rows are few, a program takes four strands of one, or a single strand,
+    and rows with at least 16 strands may be 8192 wide. Other rows, or any row when ``tile_size`` is given,
+    are counted, scanned and scattered in tiles of ``tile_size`` columns, 1024 by default. That needs a
+    ``workspace``; see :func:`workspace_shape`. ``out`` and ``workspace`` are allocated when omitted.
     """
     torch = _load_torch()
     geometry = Geometry.of(
@@ -526,14 +561,23 @@ def localize_cuda(
         INTERLEAVE=geometry.dcp_interleave, SEGMENTS=segments, SPLIT=geometry.split,
     )
     with torch.cuda.device(_same_device((*inputs, slots, counts))):
-        few = batch <= FEW_ROWS
-        if tile_size is None and width <= (SHARED_ROW_PROGRAM if few else ROW_PROGRAM):
+        wide = width > ROW_PROGRAM
+        few = batch <= (FEW_WIDE_ROWS if wide else FEW_ROWS)
+        single = batch * segments <= FEW_PROGRAMS
+        whole = tile_size is None and (
+            not wide or (width <= SHARED_ROW_PROGRAM and few and segments >= WIDE_ROW_STRANDS))
+        if whole and single:
+            _localize_strand[(batch, segments)](
+                req_ids, block_table, tokens, slots, counts, width, requests, blocks, geometry.dcp_rank,
+                COLUMNS=triton.next_power_of_2(width), num_warps=16 if wide else 8, **constants)
+            return slots, counts
+        if whole:
             words = (segments + 3) // 4
             programs = words if few else 1
             _localize_rows[(batch, programs)](
                 req_ids, block_table, tokens, slots, counts, width, requests, blocks, geometry.dcp_rank,
                 COLUMNS=triton.next_power_of_2(width), WORDS=words // programs,
-                num_warps=8 if width <= ROW_PROGRAM else 16, **constants)
+                num_warps=16 if wide else 8, **constants)
             return slots, counts
         shape = workspace_shape(batch, width, segments, tile)
         tiles = (shape[1] - 1) // segments
@@ -574,20 +618,21 @@ def _divide(
     A launch has ``blocks`` groups of ``members`` heads that read the same keys. The more work a
     program gets, the more of it is shared, but no SM should wait for work.
     """
-    def busy(shared: int, parts: int, enough: int) -> bool:
-        return blocks * math.ceil(members / shared) * parts * warps >= enough * sms
-
     if not portable:  # Tensor cores multiply at least sixteen rows, so heads are repeated to fill up.
         if parts is None:
-            parts = max(1, chains // 4)
-            while parts < chains and not busy(16, parts, chains // parts):
-                parts *= 2
+            most = blocks * math.ceil(members / 16) * chains / sms
+            parts = chains // next(
+                (n for n, enough in _BUSY_CORES.items() if n <= chains and most / n >= enough), 1)
         return parts, 16
+
+    def busy(shared: int, parts: int) -> bool:
+        return blocks * math.ceil(members / shared) * parts * warps >= _BUSY * sms
+
     if parts is None:
-        parts = chains // CHAINS if busy(4, chains // CHAINS, _BUSY) else chains
+        parts = chains // CHAINS if busy(4, chains // CHAINS) else chains
     # More than eight heads would not fit in registers once they are wide. Of twelve, eight at a
     # time would compute the last one five times.
-    many = busy(8, parts, _BUSY) and 2 * math.ceil(members / 4) > 3 * math.ceil(members / 8)
+    many = busy(8, parts) and 2 * math.ceil(members / 4) > 3 * math.ceil(members / 8)
     return parts, min(8 if many else 4, 1 << (members - 1).bit_length())
 
 
@@ -672,61 +717,91 @@ def attend_cuda(
     return Partial(*partial)
 
 
+def _message(torch: Any, name: str, value: Tensor, shape: tuple) -> tuple[int, ...]:
+    """Check partial results that travel as one tensor, and return their shape."""
+    shape = _tensor(torch, name, value, shape, (torch.float32,))
+    if shape[-1] < 3 or not shape[-1] % LANES:  # The latter are values without weight and peak.
+        raise SilkernError(f"{name} must hold value_dim + 2 numbers for every head and query")
+    return shape
+
+
+def _fields(message: Tensor) -> list:
+    return [message, message[..., -2:], message[..., -1:]]
+
+
 def _fold(
-    partials: Partial | Sequence[Partial], out: Sequence | None, *, normalize: bool
+    partials: Partial | Tensor | Sequence[Partial], out: Sequence | Tensor | None, *, normalize: bool
 ) -> list:
     torch = _load_torch()
-    partials = [partials] if isinstance(partials, Partial) else partials
-    shapes = {
-        tuple(_tensor(torch, name, field, (None,) * ndim, (torch.float32,), view=True)
-              for name, field, ndim in zip(Partial._fields, partial, (4, 3, 3), strict=True))
-        for partial in partials
-    }
-    if len(shapes) != 1:
-        raise SilkernError("partials must have one shape")
-    _same_device([field for partial in partials for field in partial])
-    (parts, batch, heads, dim), *_ = shapes.pop()
-    leaves, items = parts * len(partials), batch * heads
+    received = normalize and isinstance(partials, torch.Tensor)  # Only combine_cuda reads a message.
+    if received:
+        leaves, heads, batch, dim = _message(torch, "message", partials, (None,) * 4)
+        dim, fields, inputs = dim - 2, _fields(partials), [partials]
+    else:
+        partials = [partials] if isinstance(partials, Partial) else partials
+        shapes = {
+            tuple(_tensor(torch, name, field, (None,) * ndim, (torch.float32,), view=True)
+                  for name, field, ndim in zip(Partial._fields, partial, (4, 3, 3), strict=True))
+            for partial in partials
+        }
+        if len(shapes) != 1:
+            raise SilkernError("partials must have one shape")
+        _same_device([field for partial in partials for field in partial])
+        (parts, batch, heads, dim), *_ = shapes.pop()
+        leaves = parts * len(partials)
+        # Part p of rank r is leaf p * ranks + r, which keeps every rank's strands in one subtree.
+        inputs = fields = [
+            field[0] if len(field) == 1 else torch.stack(field, dim=1).flatten(0, 1)
+            for field in zip(*partials, strict=True)
+        ]
+        for name, field, shape in zip(
+            Partial._fields, fields, ((leaves, batch, heads, dim), *[(leaves, batch, heads)] * 2),
+            strict=True,
+        ):
+            _tensor(torch, name, field, shape, (torch.float32,))
     if leaves & (leaves - 1):
         raise SilkernError("partials must be a power of two of ranks with equal parts each")
-    # Part p of rank r is leaf p * ranks + r, which keeps every rank's strands in one subtree.
-    fields = [
-        field[0] if len(field) == 1 else torch.stack(field, dim=1).flatten(0, 1)
-        for field in zip(*partials, strict=True)
-    ]
-    for name, field, shape in zip(
-        Partial._fields, fields, ((leaves, batch, heads, dim), *[(leaves, batch, heads)] * 2),
-        strict=True,
-    ):
-        _tensor(torch, name, field, shape, (torch.float32,))
     if leaves == 1 and out is None and not normalize:  # Nothing is left to fold.
         return fields
-    lead = () if normalize else (1,)
-    names = {"output": (batch, heads, dim)} if normalize else {
-        "values": (*lead, batch, heads, dim), "weight": (*lead, batch, heads),
-        "peak": (*lead, batch, heads)}
-    result = _buffers(torch, out, fields[0], fields, **names)
-    targets = result if len(result) == 3 else [result[0], *fields[1:]]
-    with torch.cuda.device(_same_device((*fields, *result))):
-        _combine[(items,)](
-            *fields, *targets, items, DIM=dim, CHANNELS=triton.next_power_of_2(dim),
-            LEAVES=leaves, LEVELS=leaves.bit_length() - 1, NORMALIZE=normalize, num_warps=4,
-            **_EXACT)
+    send = not normalize and isinstance(out, torch.Tensor)
+    if send:
+        result = _buffers(torch, [out], fields[0], inputs, message=(heads, batch, dim + 2))
+        targets = _fields(result[0])
+    else:
+        lead = () if normalize else (1,)
+        names = {"output": (batch, heads, dim)} if normalize else {
+            "values": (*lead, batch, heads, dim), "weight": (*lead, batch, heads),
+            "peak": (*lead, batch, heads)}
+        result = _buffers(torch, out, fields[0], inputs, **names)
+        targets = result if len(result) == 3 else [result[0], *fields[1:]]
+    with torch.cuda.device(_same_device((*inputs, *result))):
+        _combine[(batch * heads,)](
+            *fields, *targets, batch, heads, DIM=dim, CHANNELS=triton.next_power_of_2(dim),
+            LEAVES=leaves, LEVELS=leaves.bit_length() - 1, NORMALIZE=normalize, RECEIVED=received,
+            SEND=send, num_warps=4, **_EXACT)
     return result
 
 
-def fold_cuda(partial: Partial, *, out: Partial | None = None) -> Partial:
+def fold_cuda(partial: Partial, *, out: Partial | Tensor | None = None) -> Partial | Tensor:
     """Fold a rank's own parts into one, so that it sends a single partial result.
 
     A partial result with one part is returned as it is, unless ``out`` asks for a copy.
+
+    ``out`` may also be the message to send, one tensor of shape ``(heads, batch, value_dim + 2)``. It
+    holds the values of a head and query, then its weight and its peak. Heads come first, so
+    ``torch.distributed.all_to_all_single`` hands every rank its share of them.
     """
-    return Partial(*_fold(partial, out, normalize=False))
+    folded = _fold(partial, out, normalize=False)
+    return Partial(*folded) if len(folded) == 3 else folded[0]
 
 
-def combine_cuda(partials: Partial | Sequence[Partial], *, out: Tensor | None = None) -> Tensor:
+def combine_cuda(
+    partials: Partial | Tensor | Sequence[Partial], *, out: Tensor | None = None
+) -> Tensor:
     """The attention output ``(batch, heads, value_dim)`` from one partial per rank, in rank order.
 
-    Folded partials that were gathered into one, ranks first, are passed as that one. Only
-    this form allocates nothing.
+    Folded partials that were gathered into one, ranks first, are passed as that one. So are
+    messages of :func:`fold_cuda`, as one tensor ``(ranks, heads, batch, value_dim + 2)``. Only these
+    two forms allocate nothing.
     """
     return _fold(partials, None if out is None else [out], normalize=True)[0]

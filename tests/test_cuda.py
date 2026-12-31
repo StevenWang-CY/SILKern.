@@ -2,9 +2,21 @@
 
 from __future__ import annotations
 
+import gc
+
 import pytest
 
-from silkern import MAX_ROW_WIDTH, Partial, SilkernError, attend_cuda, combine_cuda, localize_cuda
+from silkern import (
+    MAX_ROW_WIDTH,
+    Partial,
+    SilkernError,
+    attend_cuda,
+    combine_cuda,
+    cuda,
+    fold_cuda,
+    localize_cuda,
+    localize_reference,
+)
 from silkern.cuda import workspace_shape
 from silkern.verify import cuda_unavailable
 
@@ -136,3 +148,142 @@ def test_malformed_partials_are_refused() -> None:
                 good._replace(weight=values), good._replace(peak=None), Partial(values[:1], weight[:1], weight[:1])):
         with pytest.raises(SilkernError):
             combine_cuda([good, bad])
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+def test_messages_give_every_rank_its_heads(ranks) -> None:
+    """Heads come first in a message, so equal parts of it go to the ranks in turn."""
+    batch, heads, dim = 3, 8, 48
+    random = torch.Generator().manual_seed(0)
+    sent = [Partial(*(torch.randn(4, batch, heads, *more, generator=random).cuda().abs()
+                      for more in ((dim,), (), ()))) for _ in range(ranks)]
+    sent = [partial._replace(peak=partial.peak.round()) for partial in sent]
+    folded = [fold_cuda(partial) for partial in sent]
+    whole = combine_cuda([Partial(*(x.clone() for x in partial)) for partial in folded])
+    messages = [fold_cuda(partial, out=_zeros(heads, batch, dim + 2)) for partial in sent]
+    again = [fold_cuda(partial, out=_zeros(heads, batch, dim + 2)) for partial in folded]  # One part each.
+    assert all(map(torch.equal, messages, again))
+    for rank in range(ranks):
+        received = torch.stack([message.chunk(ranks)[rank] for message in messages])
+        share = combine_cuda(received, out=_zeros(batch, heads // ranks, dim))
+        assert torch.equal(share, whole.chunk(ranks, dim=1)[rank])
+
+
+@pytest.mark.parametrize("message", [
+    _zeros(2, 1, 2, 34, dtype=torch.float16, device="cpu"), _zeros(3, 1, 2, 34, device="cpu"),
+    _zeros(2, 1, 2, 2, device="cpu"), _zeros(1, 2, 34, device="cpu"),
+], ids=lambda message: f"{str(message.dtype)[6:]} {tuple(message.shape)}")
+def test_malformed_messages_are_refused(message) -> None:
+    assert combine_cuda(_zeros(2, 1, 2, 34)).shape == (2, 1, 32)
+    with pytest.raises(SilkernError):
+        combine_cuda(message.cuda())
+    with pytest.raises(SilkernError):
+        fold_cuda(Partial(_zeros(2, 1, 2, 32), _zeros(2, 1, 2), _zeros(2, 1, 2)), out=message.cuda())
+
+
+def test_what_is_no_message_is_refused() -> None:
+    received, partial = _zeros(2, 4, 1, 34), Partial(_zeros(2, 1, 2, 32), _zeros(2, 1, 2), _zeros(2, 1, 2))
+    for call in (
+        lambda: combine_cuda(received[:, :2]),  # Its rows lie apart.
+        lambda: combine_cuda(partial.values),
+        lambda: fold_cuda(received[:1]),
+        lambda: combine_cuda(received, out=received.flatten()[:128].view(1, 4, 32)),
+        lambda: fold_cuda(partial, out=partial.values.flatten()[:68].view(2, 1, 34)),
+    ):
+        with pytest.raises(SilkernError):
+            call()
+
+
+def test_a_graph_holds_the_kernels_and_the_messages() -> None:
+    batch, heads, dim, ranks = 2, 8, 64, 4
+    random = torch.Generator("cuda").manual_seed(0)
+    cache = torch.randn(ranks, 1024, 4, dim, generator=random, device="cuda")
+    queries = _zeros(batch, heads, dim)
+    tokens = torch.stack([torch.randperm(4096)[:1000] for _ in range(batch)]).int().cuda()
+    requests, table = _zeros(batch, dtype=torch.int32), torch.arange(16, dtype=torch.int32).cuda()[None]
+    chosen = [(_zeros(batch, 1000, dtype=torch.int32), _zeros(batch, 8, dtype=torch.int32)) for _ in range(ranks)]
+    parts = [Partial(_zeros(8, batch, heads, dim), _zeros(8, batch, heads), _zeros(8, batch, heads))
+             for _ in range(ranks)]
+    received, output = _zeros(ranks, heads, batch, dim + 2), _zeros(batch, heads, dim)
+
+    def layer():
+        for rank in range(ranks):
+            localize_cuda(requests, table, tokens, block_size=64, dcp_size=ranks, dcp_rank=rank, strands=32,
+                          out=chosen[rank])
+            attend_cuda(queries, cache[rank], cache[rank], *chosen[rank], out=parts[rank])
+            fold_cuda(parts[rank], out=received[rank])
+        return combine_cuda(received, out=output)
+
+    layer()  # Compiles.
+    graph, allocated = torch.cuda.CUDAGraph(), torch.cuda.memory_stats()["allocation.all.allocated"]
+    gc.disable()
+    try:
+        with torch.cuda.graph(graph):
+            layer()
+    finally:
+        gc.enable()
+    assert torch.cuda.memory_stats()["allocation.all.allocated"] == allocated
+    for _ in range(2):
+        queries.normal_(generator=random)
+        want = layer().clone()
+        output.zero_()
+        graph.replay()
+        assert want.any() and torch.equal(output, want)
+
+
+@pytest.mark.parametrize("batch, ranks, width, kernel", [
+    (1, 1, 8192, "strand"), (4, 1, 8192, "rows"), (5, 1, 8192, "tiles"), (1, 2, 8192, "strand"), (1, 4, 8192, "tiles"),
+    (1, 1, 8193, "tiles"), (1, 1, 4096, "strand"), (2, 1, 4096, "rows"), (8, 8, 4096, "strand"), (64, 1, 4096, "rows"),
+])
+def test_the_kernel_that_localizes_fastest(monkeypatch, batch, ranks, width, kernel) -> None:
+    """Measured on an L4. Rows of up to 4096, or 8192 with enough strands, need no workspace."""
+    names = dict(strand="_localize_strand", rows="_localize_rows", tiles="_count_tiles")
+    launched = []
+    for short, name in names.items():
+        real = getattr(cuda, name)
+
+        class Launch:
+            def __getitem__(self, grid, short=short, real=real):
+                launched.append(short)
+                return real[grid]
+
+        monkeypatch.setattr(cuda, name, Launch())
+    localize_cuda(
+        _zeros(batch, dtype=torch.int32), _zeros(1, 1, dtype=torch.int32), _zeros(batch, width, dtype=torch.int32),
+        block_size=64, dcp_size=ranks, dcp_rank=0, strands=32)
+    assert launched == [kernel]
+
+
+def test_batches_of_every_size_share_their_kernels() -> None:
+    """One kernel for up to 32 strands, one for up to 16 rows, one for more, and one for each side of the exchange."""
+    def compiled():
+        return [len(getattr(cuda, name).device_caches[0][0])
+                for name in ("_localize_strand", "_localize_rows", "_combine")]
+
+    before = compiled()
+    for batch in (1, 2, 3, 15, 16, 17, 32, 40):  # No other test has these shapes.
+        localize_cuda(
+            _zeros(batch, dtype=torch.int32), _zeros(batch, 8 * batch, dtype=torch.int32),
+            _zeros(batch, 500, dtype=torch.int32), block_size=128, dcp_size=1, dcp_rank=0, strands=32)
+        parts = Partial(_zeros(8, batch, 8, 352), _zeros(8, batch, 8), _zeros(8, batch, 8))
+        fold_cuda(parts, out=_zeros(8, batch, 354))
+        combine_cuda(_zeros(4, 8, batch, 354))
+    assert [b - a for a, b in zip(before, compiled(), strict=True)] == [1, 2, 2]
+
+
+@pytest.mark.parametrize("width", [1, 100, 4096, 4097, 8192, 8193])
+@pytest.mark.parametrize("batch", [1, 2, 16, 17])
+def test_every_way_to_localize_returns_the_same_lists(batch, width) -> None:
+    """How many programs share a row depends on the numbers of rows, strands and tokens."""
+    random = torch.Generator().manual_seed(width)
+    tokens = torch.randint(-3, 5000, (batch, width), generator=random).int()
+    table = torch.stack([torch.randperm(80, generator=random).int() for _ in range(batch)])
+    requests = torch.arange(batch, dtype=torch.int32)
+    options = dict(block_size=64, dcp_size=1, dcp_rank=0, strands=32)
+    lists = [localize_cuda(requests.cuda(), table.cuda(), tokens.cuda(), **options, **more)
+             for more in ({}, dict(tile_size=1024))]
+    for a, b in zip(*lists, strict=True):
+        assert torch.equal(a, b)
+    if width <= 100:
+        slots, counts = localize_reference(requests.tolist(), table.tolist(), tokens.tolist(), **options)
+        assert lists[0][0].tolist() == slots and lists[0][1].tolist() == counts

@@ -267,9 +267,9 @@ def test_a_cuda_launch_is_divided_by_its_size() -> None:
     assert [divide(10**4, heads, 32, warps=2)[1] for heads in (1, 2, 4, 7, 8, 12, 16)] == [
         1, 2, 4, 8, 8, 4, 8]
     assert [divide(2, 8, segments, warps=2) for segments in (32, 8)] == [(64, 4), (16, 4)]
-    assert [divide(16, 8, segments, warps=2) for segments in (32, 4)] == [(32, 8), (8, 4)]
+    assert [divide(16, 8, segments, warps=2) for segments in (32, 4)] == [(32, 4), (8, 4)]
     assert divide(2, 8, 32, warps=2, parts=8) == (8, 4)
     assert [divide(2, 8, segments) for segments in (32, 16, 8, 4)] == [
-        (32, 16), (16, 16), (16, 16), (8, 16)]
-    assert [divide(16, 8, segments) for segments in (32, 4, 1)] == [(16, 16), (4, 16), (2, 16)]
+        (32, 16), (32, 16), (16, 16), (8, 16)]
+    assert [divide(16, 8, segments) for segments in (32, 4, 1)] == [(32, 16), (4, 16), (2, 16)]
     assert divide(2, 8, 32, parts=64) == (64, 16)

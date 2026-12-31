@@ -92,7 +92,7 @@ MATRIX = (
     Cell(width=300, strands=4, batch=2, heads=8, key_dim=256, value_dim=256, dtype="bfloat16"),
     Cell(width=513, block_size=64, key_dim=128, value_dim=96, dtype="bfloat16"),
     Cell(width=2048, block_size=64, batch=2, key_dim=64, value_dim=64, dtype="bfloat16"),
-    Cell(width=4097, block_size=64, batch=1, heads=1, dtype="float16"),
+    Cell(width=4097, block_size=64, batch=2, heads=1, dtype="float16"),
     Cell(width=16384, block_size=64, batch=1, heads=1, strands=8),
 )
 

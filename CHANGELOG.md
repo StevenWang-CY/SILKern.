@@ -17,6 +17,9 @@ partial results takes no exponential and rounds nothing but the sum.
 - `chains=` for `attend_mlx` and `parts=` for `attend_cuda`. A unit of work can now be any node of the
   tree: a chain, a strand or several strands. No choice changes a bit, and the defaults follow from the
   size of a launch.
+- Partial results as one message, on CUDA. `fold_cuda` writes it into `out=` if that is one tensor, and
+  `combine_cuda` takes the messages of all ranks as they arrive. A rank needs one collective and copies
+  nothing. Heads come first in a message, so `all_to_all_single` gives every rank its share of them.
 - The verifier also checks `portable=False` and the new ways to divide the work. Its check `shared` is now
   called `divided`. It has one more geometry, and longer strands in two others, so that every kernel
   rescales what it has summed.
@@ -35,8 +38,10 @@ partial results takes no exponential and rounds nothing but the sum.
 - By default, `attend_mlx` returns one, four or eight parts, or more for wide values. The number now
   depends on the size of the launch and on the GPU, and no longer on the shapes alone.
 - `fold_mlx` and `fold_cuda` return a partial result that has only one part as it is.
-- `localize_cuda` takes rows of up to 8192 tokens in one launch if a batch has at most 16 rows. The
-  limit was 4096, and still is for larger batches.
+- `localize_cuda` takes rows of up to 8192 tokens in one launch if a batch has at most four rows and a rank
+  at least 16 strands of each. The limit was 4096, and otherwise still is.
+- `localize_cuda` is faster if few strands are left, up to 32 in all rows together. Each of them then gets a
+  program of its own.
 - `localize_mlx` is faster for long rows: with 32 strands on one rank, a row of 8192 tokens takes 39 %
   less time on an M5 Max. Where a lane used to need too much code, it now takes four tokens at a time.
   From the M3 on, rows of more than 8192 tokens also get 16 SIMD groups.

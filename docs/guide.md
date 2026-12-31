@@ -147,10 +147,11 @@ graph.replay()
   a program takes. The defaults follow from the shapes and the number of queries, and no choice changes
   a bit. If `out` is given, it has room for some number of parts, and that is the default.
 - A batch of another size can compile another kernel, so warm up with every size. Or pass `parts=` and
-  `shared=`, which keep `attend_cuda` to one kernel. `localize_cuda` then still has two, one for up to 16
-  rows and one for more.
-- Rows wider than 4096 are localized in tiles, or wider than 8192 if a batch has at most 16. Pass
-  `workspace=`, sized by `silkern.cuda.workspace_shape`, to keep that free of allocation too.
+  `shared=`, which keep `attend_cuda` to one kernel. `localize_cuda` then still has three, for up to 32
+  strands in all rows together, for up to 16 rows, and for more.
+- Rows wider than 4096 are localized in tiles. Pass `workspace=`, sized by `silkern.cuda.workspace_shape`,
+  to keep that free of allocation too. Up to 8192, a batch of at most four rows needs none if a rank has at
+  least 16 strands of each.
 - [`portable=False`](#gpus-of-one-kind) needs a cache in float16, or in bfloat16 on GPUs of compute
   capability 8.0 or later. Queries and weights are rounded to the type of the cache, and in float16 a query
   of 65520 or more would become infinite. A program takes up to sixteen heads that read the same keys,
@@ -204,9 +205,53 @@ python ranks.py                  # One rank prints the digest of its output.
 mlx.launch -n 4 python ranks.py  # Each of four ranks prints the same one.
 ```
 
-On CUDA, `torch.distributed.all_gather_into_tensor` puts the ranks first in the same way. Fold
-before gathering: parts that were not folded would arrive in another order and give other bits. Keep
-the gathered buffer in float32, because rounding it to a shorter type on the wire would make the
+On CUDA, `fold_cuda` can write its result as one message, and `combine_cuda` reads messages as they
+arrive. So one collective is enough, and nothing is copied before or after it:
+
+```python
+import hashlib
+import os
+
+import torch
+import torch.distributed as dist
+
+from silkern import attend_cuda, combine_cuda, fold_cuda, localize_cuda
+
+rank, ranks = int(os.environ.get("RANK", 0)), int(os.environ.get("WORLD_SIZE", 1))
+torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", 0)))
+if ranks > 1:
+    dist.init_process_group("nccl")
+batch, heads, dim = 2, 8, 64
+
+random = torch.Generator("cuda").manual_seed(0)  # Every process draws the same tokens.
+keys, values = (x[rank::ranks].contiguous() for x in torch.randn(
+    2, 4096, 4, dim, generator=random, device="cuda"))
+queries = torch.randn(batch, heads, dim, generator=random, device="cuda")
+tokens = torch.rand(batch, 4096, generator=random, device="cuda").argsort()[:, :1000].int().contiguous()
+req_ids = torch.zeros(batch, dtype=torch.int32, device="cuda")
+block_table = torch.arange(len(keys) // 64, dtype=torch.int32, device="cuda")[None]
+
+slots, counts = localize_cuda(
+    req_ids, block_table, tokens, block_size=64, dcp_size=ranks, dcp_rank=rank, strands=32)
+message = torch.empty(heads, batch, dim + 2, device="cuda")
+fold_cuda(attend_cuda(queries, keys, values, slots, counts), out=message)
+received = message[None]
+if ranks > 1:
+    received = torch.empty(ranks, *message.shape, device="cuda")
+    dist.all_gather_single(received.flatten(0, 1), message)
+output = combine_cuda(received)
+print(hashlib.sha256(output.cpu().numpy().tobytes()).hexdigest())
+```
+
+`torchrun --nproc-per-node=4 ranks.py` prints one digest four times, the same one as `python ranks.py`.
+
+Heads come first in a message. Under tensor parallelism, where every rank goes on with its share of the
+heads, `all_to_all_single` sends each rank only these. They arrive as `(ranks, heads // ranks, batch,
+value_dim + 2)`. A CUDA graph can hold the exchange along with the kernels. Delete the graph before the
+process group, or `destroy_process_group` can hang.
+
+Fold before the exchange: parts that were not folded would arrive in another order and give other bits.
+Keep the exchanged numbers in float32, because rounding them to a shorter type on the wire would make the
 result depend on the number of ranks again.
 
 The strands keep the selector's order, so it has to be the same on any number of ranks. If a
