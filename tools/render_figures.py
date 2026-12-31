@@ -380,7 +380,7 @@ def render_localize() -> None:
     n.save("fig-localize-narrow.svg")
 
 
-# The arithmetic: eight tokens of one strand ------------------------------------------------
+# The arithmetic: eight tokens of one chain -------------------------------------------------
 
 ATTEND_CSS = SYSTEM_CSS + (
     ".pale{stroke:none;opacity:.75}.row{fill:none;stroke:var(--frame);stroke-width:.8}"
@@ -443,7 +443,7 @@ def _values(s: Figure, x: float, y: float, *, side: int = 1) -> None:
 
 
 def render_attend() -> None:
-    title = "How attend adds eight tokens of a strand"
+    title = "How attend adds eight tokens of a chain"
     description = (
         "The query and the keys of eight tokens are cut into 32 runs of channels. Every run is summed "
         "on its own, and the 32 sums of a token fold into its logit z. The peak m becomes the largest "
@@ -548,22 +548,23 @@ def render_text() -> None:
 
 
 def render_cost() -> None:
-    panels = [(f"{name}, against {framework}", layers(device)) for name, framework, device in (
-        ("Apple M5 Max", "MLX", "apple-m5-max"), ("NVIDIA T4", "PyTorch", "nvidia-t4"))]
+    panels = [
+        (heading, [(model, n, us["gather"] / us["shown"]) for model, n, us in layers(device)])
+        for heading, device in (("Apple M5 Max, against MLX", "apple-m5-max"),
+                                ("NVIDIA L4 with tensor cores, against PyTorch", "nvidia-l4"))]
     title = "Speed of one sparse-attention layer"
     description = "SILKern against gathering the keys and values first. " + " ".join(
         f"{heading}: " + "; ".join(
-            f"{model} with {_queries(n)}, {gathering / ours:.2g} times as fast"
-            for model, n, gathering, ours in rows) + "."
+            f"{model} with {_queries(n)}, {speed:.2g} times as fast" for model, n, speed in rows) + "."
         for heading, rows in panels)
-    fastest = max(math.log2(gathering / ours) for _, rows in panels for *_, gathering, ours in rows)
+    fastest = max(math.log2(speed) for _, rows in panels for *_, speed in rows)
     value, count = 50, measure("8 queries")  # room for a bar's value, and for a row's name
 
     def draw(s: Figure, left: float, right: float, y: float, rows: list, names: float | None) -> None:
         """Bars on a logarithmic scale that start at the line of equal speed."""
         unit = (right - left - value) / fastest
-        for i, (model, n, gathering, ours) in enumerate(rows):
-            middle, speed = y + 27 * (i + 0.5) + 12 * (i // 2), gathering / ours
+        for i, (model, n, speed) in enumerate(rows):
+            middle = y + 27 * (i + 0.5) + 12 * (i // 2)
             assert speed > 1, (model, n, speed)
             s.rect(left, middle - 9, math.log2(speed) * unit, 18, "faster")
             s.text(left + math.log2(speed) * unit + 8, middle + 6, f"{speed:.1f}×")

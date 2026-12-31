@@ -49,7 +49,7 @@ rank folds its sums into one partial result and sends it, and `combine` joins th
 ## Results
 
 **The text stays the same.** Qwen3-1.7B answers 64 math problems with sparse attention, on ranks
-that take turns on one GPU. With one sum per rank, nine of ten generations change within 384
+that take turns on one GPU. With one sum per rank, at least 58 of the 64 generations change within 384
 tokens. With SILKern none does.
 
 <picture>
@@ -60,21 +60,25 @@ tokens. With SILKern none does.
 **It reads the cache in place.** In MLX or PyTorch, the selected keys and values are usually
 gathered into a buffer first. Without that copy, a layer is faster for the attention shapes of all
 six models in the figure, the first three of which select tokens themselves. The copy is the one that
-MLX LM makes. A better call of the framework's attention [narrows the lead](docs/report.md#results) on
-the T4. Where dozens of heads share a key, as in multi-head latent attention, gathering [can be
-faster](docs/report.md#limits).
+MLX LM makes. For some shapes another call of the framework's attention [narrows the
+lead](docs/report.md#results). Where dozens of heads share a key, as in multi-head latent attention,
+gathering [can be faster](docs/report.md#limits).
 
 <picture>
   <source media="(max-width: 767px)" srcset="assets/fig-cost-narrow.svg">
-  <img src="assets/fig-cost.svg" width="100%" alt="Speed of one sparse-attention layer against gathering the keys and values first, for the attention shapes of six models on an Apple M5 Max and an NVIDIA T4. SILKern is faster for all of them.">
+  <img src="assets/fig-cost.svg" width="100%" alt="Speed of one sparse-attention layer against gathering the keys and values first, for the attention shapes of six models on an Apple M5 Max and on the tensor cores of an NVIDIA L4. SILKern is faster for all of them.">
 </picture>
+
+**It can use tensor cores.** With `tensor_cores=True`, SILKern takes its sums from matrix products on
+NVIDIA GPUs, as on the L4 in the figure. The bits then stay the same on any number of GPUs of one kind.
+Without it, Apple GPUs and different NVIDIA GPUs all [return the same bits](docs/report.md#method).
 
 The [report](docs/report.md) explains the method, the measurements and their limits.
 
 ## Install
 
 ```bash
-python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.2.0/silkern-3.2.0-py3-none-any.whl"
+python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v4.0.0/silkern-4.0.0-py3-none-any.whl"
 ```
 
 `silkern[mlx]` is for Apple silicon and `silkern[gpu]` for CUDA, with PyTorch and Triton. Plain
@@ -136,7 +140,7 @@ number of ranks is a power of two up to 32. The [contract](docs/contract.md) sta
   title   = {SILKern: split-invariant LLM kernels},
   author  = {{The SILKern Authors}},
   year    = {2026},
-  version = {3.2.0},
+  version = {4.0.0},
   license = {Apache-2.0},
   url     = {https://github.com/StevenWang-CY/SILKern.}
 }

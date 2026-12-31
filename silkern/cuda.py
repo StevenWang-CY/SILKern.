@@ -15,21 +15,21 @@ from typing import TYPE_CHECKING, Any
 
 from silkern.errors import SilkernError
 from silkern.geometry import MAX_ROW_WIDTH, Geometry, integer
-from silkern.reference import LANES, Partial, check_attention
+from silkern.reference import CHAINS, LANES, Partial, check_attention
 
 if TYPE_CHECKING:
     from torch import Tensor
 
-#: Widest row localized in one launch; wider rows, or an explicit ``tile_size``, take three.
-ROW_PROGRAM = 4096
 #: Up to this many rows leave a GPU half empty, and it is faster if several programs share a row.
 FEW_ROWS = 16
+#: Widest row localized in one launch, and widest one if rows are few. Wider rows, or an explicit
+#: ``tile_size``, take three.
+ROW_PROGRAM, SHARED_ROW_PROGRAM = 4096, 8192
 TILE_SIZES = (64, 128, 256, 512, 1024, 2048, 4096)
 DEFAULT_TILE = 1024
-#: Heads one program reduces together when they share keys and values. More of them than
-#: this no longer fit in registers once heads are wide.
-_MAX_SHARED = 8
-#: Warps that keep one SM busy. In a launch with fewer, fewer heads share a program.
+#: Chains one program reduces at most.
+_MAX_LEAVES = 8
+#: Warps that keep one SM busy with SILKern's own arithmetic.
 _BUSY = 5
 #: For the float kernels. They leave nothing to fuse; this forbids it as well.
 _EXACT = {"enable_fp_fusion": False}
@@ -230,39 +230,31 @@ if triton is not None:
         return x0, x1, x2, x3, x4, x5, x6, x7
 
     @triton.jit
-    def _attend(queries, keys, values, slots, counts, out_values, out_weight, out_peak,
-                width, heads, groups, segments, key_step, key_gap, value_step, value_gap, scale, one,
-                KEY_DIM: tl.constexpr, VALUE_DIM: tl.constexpr, CHANNELS: tl.constexpr,
-                SHARED: tl.constexpr, LOAD: tl.constexpr, AHEAD: tl.constexpr):
-        """One program reduces one strand for ``SHARED`` heads that read the same cache rows.
+    def _merge(values, weight, peak, more_values, more_weight, more_peak):
+        """Two partial results as one: the one with the smaller peak is scaled onto the other."""
+        first = peak >= more_peak
+        low, high = tl.where(first, more_peak, peak), tl.where(first, peak, more_peak)
+        e = tl.where(low == float("-inf"), 0.0, _weight_of(low - high))
+        values = _settle(tl.where(first[:, None], tl.fma(more_values, e[:, None], values),
+                                  tl.fma(values, e[:, None], more_values)))
+        weight = tl.where(first, tl.fma(more_weight, e, weight), tl.fma(weight, e, more_weight))
+        return values, weight, high
 
-        Slots of the cache lie a ``step`` apart, and the groups of a slot a ``gap``.
-        """
-        row, segment = tl.program_id(0).to(tl.int64), tl.program_id(2)
-        # A group's heads come SHARED at a time. If they do not come out even, the last one
-        # is computed more than once.
-        members = heads // groups
-        blocks = (members + SHARED - 1) // SHARED
-        group, turn = tl.program_id(1) // blocks, tl.program_id(1) % blocks
-        head = group * members + tl.minimum(turn * SHARED + tl.arange(0, SHARED), members - 1)
-        index = tl.arange(0, 32)
-        lengths = tl.load(counts + row * segments + index, mask=index < segments, other=0)
-        start = tl.sum(tl.where(index < segment, lengths, 0), axis=0)
-        length = tl.sum(tl.where(index == segment, lengths, 0), axis=0)
-        chosen = slots + row * width + start
-        query = queries + (row * heads + head) * KEY_DIM
+    @triton.jit
+    def _chain(query, keys, values, chosen, length, chain, key_step, value_step, scale, one,
+               KEY_DIM: tl.constexpr, VALUE_DIM: tl.constexpr, CHANNELS: tl.constexpr,
+               SHARED: tl.constexpr, LOAD: tl.constexpr, AHEAD: tl.constexpr):
+        """One chain of a strand, eight tokens at a time, in SILKern's own arithmetic."""
         lane, member, channel = tl.arange(0, 32), tl.arange(0, 8), tl.arange(0, CHANNELS)
         RUN: tl.constexpr = KEY_DIM // 32
-
         total = tl.zeros([SHARED, CHANNELS], dtype=tl.float32)
         weight = tl.zeros([SHARED], dtype=tl.float32)
         peak = tl.full([SHARED], float("-inf"), tl.float32)
-        for base in range(0, length, 8):
+        for base in range(8 * chain, length, 16):
             # Past the end a weight and its values are zero, so those tokens change nothing.
             inside = base + member < length
             slot = tl.load(chosen + base + member, mask=inside, other=0).to(tl.int64)
-            key = keys + slot * key_step + group.to(tl.int64) * key_gap
-            value = values + slot * value_step + group.to(tl.int64) * value_gap
+            key, value = keys + slot * key_step, values + slot * value_step
             used = inside[None, :] & (channel[:, None] < VALUE_DIM)
             if AHEAD:  # Long values travel while the logits are computed. Short ones would fill registers.
                 rows = tl.load(value[None, :] + channel[:, None], mask=used, other=0.0)
@@ -285,8 +277,96 @@ if triton is not None:
                 added = tl.fma(w[t], one, added)
             weight = tl.fma(weight, rescale, added)
             peak = top
+        return total, weight, peak
 
-        item = (segment * tl.num_programs(0) + row) * heads + head
+    @triton.jit
+    def _product_chain(query, keys, values, chosen, length, chain, key_step, value_step, scale, one,
+                       KEY_DIM: tl.constexpr, VALUE_DIM: tl.constexpr, CHANNELS: tl.constexpr,
+                       SHARED: tl.constexpr, KEYS: tl.constexpr):
+        """One chain of a strand, sixteen tokens at a time, from matrix products on tensor cores.
+
+        Only the sum of the weights needs an order that does not follow the number of threads.
+        """
+        member, part, channel = tl.arange(0, 16), tl.arange(0, KEYS), tl.arange(0, CHANNELS)
+        q = tl.load(query[:, None] + part[None, :], mask=part[None, :] < KEY_DIM, other=0.0)
+        total = tl.zeros([SHARED, CHANNELS], dtype=tl.float32)
+        weight = tl.zeros([SHARED], dtype=tl.float32)
+        peak = tl.full([SHARED], float("-inf"), tl.float32)
+        for base in tl.range(16 * chain, length, 32, num_stages=2):
+            inside = base + member < length
+            slot = tl.load(chosen + base + member, mask=inside, other=0).to(tl.int64)
+            k = tl.load((keys + slot * key_step)[None, :] + part[:, None],
+                        mask=inside[None, :] & (part[:, None] < KEY_DIM), other=0.0)
+            v = tl.load((values + slot * value_step)[:, None] + channel[None, :],
+                        mask=inside[:, None] & (channel[None, :] < VALUE_DIM), other=0.0)
+            logits = tl.where(inside[None, :], tl.dot(q.to(k.dtype), k) * scale, float("-inf"))
+            top = tl.maximum(peak, tl.max(logits, axis=1))
+            share, rescale = tl.exp(logits - top[:, None]), tl.exp(peak - top)
+            total = tl.dot(share.to(v.dtype), v, acc=total * rescale[:, None])
+            added = tl.reshape(_fold_lanes(tl.reshape(share, (SHARED, 1, 16)), one), (SHARED,))
+            weight = tl.fma(weight, rescale, added)
+            peak = top
+        return total, weight, peak
+
+    @triton.jit
+    def _subtree(first, gap, query, keys, values, chosen, lengths, segments, key_step, value_step,
+                 scale, one, KEY_DIM: tl.constexpr, VALUE_DIM: tl.constexpr, CHANNELS: tl.constexpr,
+                 SHARED: tl.constexpr, LOAD: tl.constexpr, AHEAD: tl.constexpr, KEYS: tl.constexpr,
+                 LEAVES: tl.constexpr, STEP: tl.constexpr):
+        """The chains ``first``, ``first + STEP * gap`` and so on, ``LEAVES`` of them, folded in half.
+
+        Of the two chains of every segment, all first ones are counted before all second ones.
+        """
+        if LEAVES == 1:
+            segment, index = first % segments, tl.arange(0, 32)
+            start = tl.sum(tl.where(index < segment, lengths, 0), axis=0)
+            length = tl.sum(tl.where(index == segment, lengths, 0), axis=0)
+            if KEYS == 0:
+                total, weight, peak = _chain(
+                    query, keys, values, chosen + start, length, first // segments, key_step, value_step,
+                    scale, one, KEY_DIM, VALUE_DIM, CHANNELS, SHARED, LOAD, AHEAD)
+            else:
+                total, weight, peak = _product_chain(
+                    query, keys, values, chosen + start, length, first // segments, key_step, value_step,
+                    scale, one, KEY_DIM, VALUE_DIM, CHANNELS, SHARED, KEYS)
+        else:
+            HALF: tl.constexpr = LEAVES // 2
+            a, wa, pa = _subtree(
+                first, gap, query, keys, values, chosen, lengths, segments, key_step, value_step, scale,
+                one, KEY_DIM, VALUE_DIM, CHANNELS, SHARED, LOAD, AHEAD, KEYS, HALF, 2 * STEP)
+            b, wb, pb = _subtree(
+                first + STEP * gap, gap, query, keys, values, chosen, lengths, segments, key_step,
+                value_step, scale, one, KEY_DIM, VALUE_DIM, CHANNELS, SHARED, LOAD, AHEAD, KEYS, HALF,
+                2 * STEP)
+            total, weight, peak = _merge(a, wa, pa, b, wb, pb)
+        return total, weight, peak
+
+    @triton.jit(do_not_specialize=["segments"])
+    def _attend(queries, keys, values, slots, counts, out_values, out_weight, out_peak,
+                width, heads, groups, segments, key_step, key_gap, value_step, value_gap, scale, one,
+                KEY_DIM: tl.constexpr, VALUE_DIM: tl.constexpr, CHANNELS: tl.constexpr,
+                SHARED: tl.constexpr, LOAD: tl.constexpr, AHEAD: tl.constexpr, KEYS: tl.constexpr,
+                LEAVES: tl.constexpr):
+        """One program reduces one part for ``SHARED`` heads that read the same cache rows.
+
+        A part is a subtree over ``LEAVES`` chains. Slots of the cache lie a ``step`` apart, and the
+        groups of a slot a ``gap``.
+        """
+        row, part = tl.program_id(0).to(tl.int64), tl.program_id(2)
+        # A group's heads come SHARED at a time. If they do not come out even, the last one
+        # is computed more than once.
+        members = heads // groups
+        blocks = (members + SHARED - 1) // SHARED
+        group, turn = tl.program_id(1) // blocks, tl.program_id(1) % blocks
+        head = group * members + tl.minimum(turn * SHARED + tl.arange(0, SHARED), members - 1)
+        index, channel = tl.arange(0, 32), tl.arange(0, CHANNELS)
+        lengths = tl.load(counts + row * segments + index, mask=index < segments, other=0)
+        total, weight, peak = _subtree(
+            part, 2 * segments // LEAVES, queries + (row * heads + head) * KEY_DIM,
+            keys + group.to(tl.int64) * key_gap, values + group.to(tl.int64) * value_gap,
+            slots + row * width, lengths, segments, key_step, value_step, scale, one, KEY_DIM, VALUE_DIM,
+            CHANNELS, SHARED, LOAD, AHEAD, KEYS, LEAVES, 1)
+        item = (part * tl.num_programs(0) + row) * heads + head
         tl.store(out_values + item[:, None] * VALUE_DIM + channel[None, :], total,
                  mask=channel[None, :] < VALUE_DIM)
         tl.store(out_weight + item, weight)
@@ -309,13 +389,7 @@ if triton is not None:
             wa, wb = tl.split(tl.permute(
                 tl.reshape(weight, (2, LEAVES >> (level + 1))), (1, 0)))
             pa, pb = tl.split(tl.permute(tl.reshape(peak, (2, LEAVES >> (level + 1))), (1, 0)))
-            first = pa >= pb
-            low, high = tl.where(first, pb, pa), tl.where(first, pa, pb)
-            e = tl.where(low == float("-inf"), 0.0, _weight_of(low - high))
-            total = _settle(
-                tl.where(first[:, None], tl.fma(b, e[:, None], a), tl.fma(a, e[:, None], b)))
-            weight = tl.where(first, tl.fma(wb, e, wa), tl.fma(wa, e, wb))
-            peak = high
+            total, weight, peak = _merge(a, wa, pa, b, wb, pb)
         total = tl.reshape(total, (CHANNELS,))
         weight, peak = tl.sum(weight, axis=0), tl.max(peak, axis=0)  # One element each.
         if NORMALIZE:
@@ -414,10 +488,10 @@ def localize_cuda(
 
     Takes contiguous int32 CUDA tensors and returns int32 ``(slots, counts)`` exactly as
     :func:`silkern.localize_reference` does. Rows up to 4096 wide take one launch, with one
-    program for each row, or for every four strands of it when rows are few. Wider rows, or any
-    row when ``tile_size`` is given, are counted, scanned and scattered in tiles of ``tile_size``
-    columns, 1024 by default. That needs a ``workspace``; see :func:`workspace_shape`. ``out``
-    and ``workspace`` are allocated when omitted.
+    program for each row. When rows are few, a program takes four strands of one, and rows may be
+    8192 wide. Wider rows, or any row when ``tile_size`` is given, are counted, scanned and
+    scattered in tiles of ``tile_size`` columns, 1024 by default. That needs a ``workspace``; see
+    :func:`workspace_shape`. ``out`` and ``workspace`` are allocated when omitted.
     """
     torch = _load_torch()
     geometry = Geometry.of(
@@ -443,13 +517,14 @@ def localize_cuda(
         INTERLEAVE=geometry.dcp_interleave, SEGMENTS=segments, SPLIT=geometry.split,
     )
     with torch.cuda.device(_same_device((*inputs, slots, counts))):
-        if tile_size is None and width <= ROW_PROGRAM:
+        few = batch <= FEW_ROWS
+        if tile_size is None and width <= (SHARED_ROW_PROGRAM if few else ROW_PROGRAM):
             words = (segments + 3) // 4
-            programs = words if batch <= FEW_ROWS else 1
+            programs = words if few else 1
             _localize_rows[(batch, programs)](
                 req_ids, block_table, tokens, slots, counts, width, requests, blocks, geometry.dcp_rank,
-                COLUMNS=triton.next_power_of_2(width), WORDS=words // programs, num_warps=8,
-                **constants)
+                COLUMNS=triton.next_power_of_2(width), WORDS=words // programs,
+                num_warps=8 if width <= ROW_PROGRAM else 16, **constants)
             return slots, counts
         shape = workspace_shape(batch, width, segments, tile)
         tiles = (shape[1] - 1) // segments
@@ -470,20 +545,35 @@ def localize_cuda(
     return slots, counts
 
 
-def _heads_at_once(members: int, warps: int, enough: int) -> int:
-    """How many of the heads that read the same keys to reduce in one program.
+def _warps(channels: int, tensor_cores: bool) -> int:
+    """Threads for the values: those of eight tokens then fill 32 registers of each."""
+    return 4 if tensor_cores else min(max(channels // 128, 1), 4)
 
-    ``warps`` is what the launch has for every program that these heads get, and ``enough`` keeps
-    the GPU busy.
+
+def _divide(
+    blocks: int, members: int, chains: int, warps: int, sms: int, *, tensor_cores: bool,
+    parts: int | None,
+) -> tuple[int, int]:
+    """Into how many parts to divide a row, and how many heads to give to a program.
+
+    A launch has ``blocks`` groups of ``members`` heads that read the same keys. The more work a
+    program gets, the more of it is shared, but no SM should wait for work.
     """
-    shared = min(1 << (members - 1).bit_length(), _MAX_SHARED)
-    while shared > 2:
-        programs, more = math.ceil(members / shared), math.ceil(members / (shared // 2))
-        # Of twelve heads, eight at a time would compute the last one five times.
-        if programs * warps >= enough and 2 * more > 3 * programs:
-            break
-        shared //= 2
-    return shared
+    def busy(shared: int, parts: int, enough: int) -> bool:
+        return blocks * math.ceil(members / shared) * parts * warps >= enough * sms
+
+    if tensor_cores:  # They multiply at least sixteen rows, so heads are repeated to fill up.
+        if parts is None:
+            parts = max(1, chains // 4)
+            while parts < chains and not busy(16, parts, chains // parts):
+                parts *= 2
+        return parts, 16
+    if parts is None:
+        parts = chains // CHAINS if busy(4, chains // CHAINS, _BUSY) else chains
+    # More than eight heads would not fit in registers once they are wide. Of twelve, eight at a
+    # time would compute the last one five times.
+    many = busy(8, parts, _BUSY) and 2 * math.ceil(members / 4) > 3 * math.ceil(members / 8)
+    return parts, min(8 if many else 4, 1 << (members - 1).bit_length())
 
 
 def attend_cuda(
@@ -494,16 +584,25 @@ def attend_cuda(
     counts: Tensor,
     *,
     scale: float | None = None,
+    parts: int | None = None,
     shared: int | None = None,
+    tensor_cores: bool = False,
     out: Partial | None = None,
 ) -> Partial:
     """Attention of each query over its localized slots, reading the cache in place.
 
     Shapes and dtypes are those of :func:`silkern.attend_mlx`. ``keys`` and ``values`` may be
     views whose rows lie apart, such as ``cache.transpose(0, 1)`` of a cache that stores heads
-    before tokens. The result has one part per strand; :func:`fold_cuda` reduces them to one
-    before they are sent. ``shared`` is how many heads that read the same keys, 1, 2, 4 or 8, a
-    program reduces at once if it can, and never changes a result.
+    before tokens.
+
+    ``parts`` is how many subtrees to leave for :func:`combine_cuda`, each reduced by a program of
+    its own, and ``shared`` how many heads that read the same keys, 1, 2, 4 or 8, a program takes at
+    once if it can. They divide the work and never change a result. By default they follow from the
+    size of the launch, or ``parts`` from the size of ``out``.
+
+    With ``tensor_cores``, matrix products take the place of SILKern's own arithmetic, for a cache in
+    float16 or bfloat16. The output still has the same bits on every number of ranks, if their GPUs
+    are of one kind, but not those of the reference or of another kind.
     """
     torch = _load_torch()
     floats = (torch.float32, torch.bfloat16, torch.float16)
@@ -516,28 +615,39 @@ def attend_cuda(
     _, segments = _tensor(torch, "counts", counts, (batch, None), (torch.int32,))
     check_attention(
         heads=heads, groups=groups, key_dim=key_dim, value_dim=value_dim, segments=segments)
+    if tensor_cores and keys.dtype == torch.float32:
+        raise SilkernError("tensor cores need a cache in float16 or bfloat16")
+    if shared is not None and integer("shared", shared) not in (1, 2, 4, 8):
+        raise SilkernError("shared must be 1, 2, 4 or 8")
+    members, chains = heads // groups, CHAINS * segments
+    channels, run = triton.next_power_of_2(value_dim), key_dim // LANES
+    warps = _warps(channels, tensor_cores)
+    if parts is None and out is not None:
+        parts = len(out[0])
+    parts, together = _divide(
+        batch * groups, members, chains, warps,
+        torch.cuda.get_device_properties(queries.device).multi_processor_count,
+        tensor_cores=tensor_cores, parts=None if parts is None else integer("parts", parts))
+    least = max(1, chains // _MAX_LEAVES)
+    if not least <= parts <= chains or parts & (parts - 1):
+        raise SilkernError(f"parts must be a power of two from {least} to {chains}")
+    if tensor_cores or shared is None:
+        shared = together
+    else:
+        shared = min(shared, triton.next_power_of_2(members))
     inputs = (queries, keys, values, slots, counts)
     partial = _buffers(
-        torch, out, queries, inputs, values=(segments, batch, heads, value_dim),
-        weight=(segments, batch, heads), peak=(segments, batch, heads))
-    device, members = _same_device((*inputs, *partial)), heads // groups
-    channels, run = triton.next_power_of_2(value_dim), key_dim // LANES
-    warps = min(max(channels // 128, 1), 4)  # The values of eight tokens then fill 32 registers.
-    if shared is None:
-        shared = _heads_at_once(
-            members, batch * groups * segments * warps,
-            _BUSY * torch.cuda.get_device_properties(device).multi_processor_count)
-    elif integer("shared", shared) not in (1, 2, 4, 8):
-        raise SilkernError("shared must be 1, 2, 4 or 8")
-    shared = min(shared, triton.next_power_of_2(members))
+        torch, out, queries, inputs, values=(parts, batch, heads, value_dim),
+        weight=(parts, batch, heads), peak=(parts, batch, heads))
     blocks = groups * triton.cdiv(members, shared)
-    with torch.cuda.device(device):
-        _attend[(batch, blocks, segments)](
+    with torch.cuda.device(_same_device((*inputs, *partial))):
+        _attend[(batch, blocks, parts)](
             *inputs, *partial, width, heads, groups, segments, *keys.stride()[:2],
             *values.stride()[:2], float(key_dim**-0.5 if scale is None else scale), 1.0,
             KEY_DIM=key_dim, VALUE_DIM=value_dim, CHANNELS=channels, SHARED=shared,
             LOAD=min(run & -run, 8),  # The largest power of two that divides a lane's run.
-            AHEAD=channels >= 256, num_warps=warps, **_EXACT)
+            AHEAD=channels >= 256, KEYS=triton.next_power_of_2(key_dim) if tensor_cores else 0,
+            LEAVES=chains // parts, num_warps=warps, **_EXACT)
     return Partial(*partial)
 
 
@@ -578,7 +688,12 @@ def _fold(
 
 
 def fold_cuda(partial: Partial, *, out: Partial | None = None) -> Partial:
-    """Fold a rank's own parts into one, so that it sends a single partial result."""
+    """Fold a rank's own parts into one, so that it sends a single partial result.
+
+    A partial result with one part is returned as it is, unless ``out`` asks for a copy.
+    """
+    if out is None and isinstance(partial, Partial) and len(partial.values) == 1:
+        return partial
     return Partial(*_fold(partial, out, normalize=False))
 
 

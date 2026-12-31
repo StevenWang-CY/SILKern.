@@ -144,18 +144,29 @@ def test_how_the_work_is_divided_changes_nothing_else(monkeypatch, change) -> No
 
 
 @metal
-def test_a_small_launch_shares_less(monkeypatch) -> None:
-    """On a Max, two heads need more than 128 SIMD groups and four more than 256."""
+def test_a_launch_is_divided_by_its_size(monkeypatch) -> None:
+    """On a Max, a launch wants 512 SIMD groups. A small one takes the two chains of a strand apart
+    and then shares less; a wide one never keeps two chains or four heads in one SIMD group."""
     seen = []
     kernel = silkern.mlx._kernel("attend")
     monkeypatch.setattr(silkern.mlx, "_architecture", lambda: (17, "s"))
-    monkeypatch.setattr(silkern.mlx, "_kernel", lambda name: lambda **options: seen.append(
-        dict(options["template"])["SHARED"]) or kernel(**options))
-    cache = mx.ones((8, 1, 32))
-    for heads, strands in ((2, 32), (8, 32), (16, 32), (32, 32), (64, 32), (64, 8), (64, 4)):
-        slots, counts = mx.array([[0]]), mx.ones((1, strands), dtype=mx.int32)
-        attend_mlx(mx.ones((1, heads, 32)), cache, cache, slots, counts)
-    assert seen == [1, 1, 2, 2, 4, 2, 1]
+
+    def launch(**options):
+        template = dict(options["template"])
+        partial = kernel(**options)
+        seen.append((template["SHARED"], template["CHAINS"], len(partial[1])))
+        return partial
+
+    monkeypatch.setattr(silkern.mlx, "_kernel", lambda name: launch)
+    for heads, strands, channels in (
+        (128, 32, 32), (64, 32, 32), (32, 32, 32), (8, 32, 32), (3, 32, 32), (64, 8, 32), (1, 4, 32),
+        (128, 32, 512), (4, 4, 512),
+    ):
+        cache, slots = mx.ones((8, 1, channels)), mx.array([[0]])
+        counts = mx.ones((1, strands), dtype=mx.int32)
+        attend_mlx(mx.ones((1, heads, channels)), cache, cache, slots, counts)
+    assert seen == [
+        (4, 2, 8), (4, 2, 4), (4, 1, 4), (2, 1, 4), (1, 1, 4), (2, 1, 1), (1, 1, 1), (2, 1, 8), (1, 1, 1)]
 
 
 @metal
@@ -175,14 +186,14 @@ def test_a_row_is_shared_by_eight_or_sixteen_simd_groups(monkeypatch, groups) ->
 
 @metal
 def test_wide_values_get_the_parts_they_need() -> None:
-    """The strands of one part meet in 32 KB of threadgroup memory."""
+    """The chains of one part meet in 32 KB of threadgroup memory."""
     cache, rows = mx.ones((8, 1, 2048)), mx.array([[0, 1, 2]])
     slots, counts = localize_mlx(mx.array([0]), mx.array([[0]]), rows, block_size=8,
                                  dcp_size=1, dcp_rank=0, strands=32)
     inputs = cache[:1], cache, cache, slots, counts
     assert mx.array_equal(combine_mlx([attend_mlx(*inputs, scale=0.0)]), cache[:1]).item()
     assert attend_mlx(*inputs, parts=pytest.importorskip("numpy").int64(16)).peak.shape == (16, 1, 1)
-    for parts, message in ((4, "from 8 to 32"), (24, "power of two"), (4.0, "integer")):
+    for parts, message in ((4, "from 16 to 32"), (24, "power of two"), (4.0, "integer")):
         with pytest.raises(SilkernError, match=message):
             attend_mlx(*inputs, parts=parts)
     wide = mx.ones((8, 1, 8192))

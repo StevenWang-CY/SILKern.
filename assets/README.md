@@ -14,7 +14,7 @@ python tools/render_brand.py     # logo, wordmark, social card
 | `fig-fold.svg` | The method on 1, 2 and 4 ranks | Computed by the reference while drawing |
 | `fig-system.svg` | What each of two ranks does for one query | Computed by the reference while drawing |
 | `fig-localize.svg` | How `localize` finds and groups the slots of a rank | Computed by the reference while drawing |
-| `fig-attend.svg` | How `attend` adds eight tokens of a strand | None |
+| `fig-attend.svg` | How `attend` adds eight tokens of a chain | None |
 | `fig-text.svg` | When generated text stops being the same as on one rank | `evidence/decode-qwen3-1.7b.json` |
 | `fig-cost.svg` | Speed against gathering first | `evidence/cost-*.json` |
 

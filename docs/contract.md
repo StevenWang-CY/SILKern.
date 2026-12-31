@@ -61,24 +61,29 @@ By default `split` is 1 and the strand is the number of the run modulo `strands`
 and head `h` reads group `h // (heads / groups)`. Both dimensions are multiples of 32. All
 arithmetic is float32.
 
-Each head reduces each strand on its own, over the segment's slots in order:
+Each head reduces each strand on its own. The segment's slots are cut into chunks of eight, in
+order, and the chunks go to the strand's two *chains* in turn. Each chain takes its chunks in order:
 
 1. **Logits.** The query is multiplied by `scale`, by default `key_dim ** -0.5`. The channels are
    cut into 32 equal runs; each run is summed with fma from left to right; the 32 sums fold in half.
-2. **Chunks of eight tokens.** `peak` becomes the largest logit so far. The running values are
+2. **Sums.** `peak` becomes the chain's largest logit so far. The running values are
    multiplied by `rescale = exp(old peak - peak)`. Then each token in turn, with value `v` and
    `w = exp(logit - peak)`, sets `values = fma(w, v, values)`. The eight weights are added from left
    to right, and `weight = fma(weight, rescale, their sum)`.
 
+The two chains then join like two partials, as described below. No number of ranks cuts a strand, so
+its inner order is free. With two chains, two cores can share the work on a strand.
+
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-attend-narrow.svg">
-  <img src="../assets/fig-attend.svg" width="100%" alt="Eight tokens of a strand. The query and eight keys are cut into 32 runs of channels, each run is summed, and the 32 sums of a token fold into its logit. The logits and the old peak give the new peak and eight weights. The running values are scaled to the new peak and take in the eight weighted values in order.">
+  <img src="../assets/fig-attend.svg" width="100%" alt="Eight tokens of a chain. The query and eight keys are cut into 32 runs of channels, each run is summed, and the 32 sums of a token fold into its logit. The logits and the old peak give the new peak and eight weights. The running values are scaled to the new peak and take in the eight weighted values in order.">
 </picture>
 
-<p align="center"><em>Eight tokens of one strand for one head, with eight of the 32 runs drawn. q is the scaled query, m the peak, N the running values, and Z the running weight. A prime marks their new state.</em></p>
+<p align="center"><em>Eight tokens of one chain for one head, with eight of the 32 runs drawn. q is the scaled query, m the peak, N the running values, and Z the running weight. A prime marks their new state.</em></p>
 
 The result is a `Partial`: weighted `values`, their `weight`, and the `peak` they are relative to.
-Its first axis counts parts: one for each strand, or fewer if the backend has already folded some.
+Its first axis counts parts: one for each strand, two if its chains are still apart, or fewer if the
+backend has already folded some.
 
 ## Fold and combine
 
@@ -110,7 +115,8 @@ With `strands`, `max_ranks`, `dcp_interleave`, the queries, the selection and th
 fixed, the output has the same bits
 
 - for every `dcp_size` that divides `max_ranks`,
-- for a row alone or in any batch, on every run, and for any number of parts,
+- for a row alone or in any batch, on every run, and however `parts`, `shared` and `chains` divide
+  the work between the cores of a GPU,
 - on every backend that passes conformance on its device.
 
 **Conditions.** The selection must be the same, in the same order, on any number of ranks; if a
@@ -119,6 +125,10 @@ in a selected token still reaches the output. Slots must fit int32. Equality bet
 devices also needs every query, key and value to be zero or at least 2<sup>-20</sup> in magnitude,
 about 1e-6: then no result can be subnormal. With a bfloat16 cache 2<sup>-38</sup>, about 4e-12, is
 enough, and in a float16 cache smaller keys and values are harmless too.
+
+**Tensor cores.** `attend_cuda(..., tensor_cores=True)` keeps the strands and their tree, but not the
+arithmetic above. On GPUs of one kind its output has the same bits for every `dcp_size`, for a row alone
+or in any batch, on every run, and however the work is divided. They are not the reference's bits.
 
 **Not covered.** Another value of `strands`, `max_ranks` or `dcp_interleave` is another reduction
 with other bits, and so is another library's attention kernel. The rest of the model is the

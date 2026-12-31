@@ -32,10 +32,9 @@ example when one samples text and another recomputes its probabilities.
 ## Method
 
 **Strands.** Token *t* belongs to strand *t* mod 32. The number of ranks divides 32, so a strand is
-stored on one rank whatever that number is. Each strand is summed in the selector's order. Engines
-also deal out runs of 64 tokens, and *t* is then the number of a run. Selectors pick neighbors, so
-some strands become longer than others. If at most 8 ranks have to agree, four strands can [share
-each run](contract.md#localize), which evens them out.
+stored on one rank whatever that number is. Engines also deal out runs of 64 tokens, and *t* is then
+the number of a run. Selectors pick neighbors, so some strands become longer than others. If at most 8
+ranks have to agree, four strands can [share each run](contract.md#localize), which evens them out.
 
 **Folding in half.** Of *n* partial results, number *i* joins number *i* + *n*/2, and so on until
 one is left. The strands of a rank are congruent modulo *D*, which makes them exactly the leaves
@@ -51,14 +50,26 @@ groups in turn [[5]](#references).
 
 <p align="center"><em>Boxes are ranks, cells are tokens, colors are strands (four here, 32 in SILKern), dots are sums, and wide lines join ranks. Red digits change with the number of ranks.</em></p>
 
+**Units of work.** Any node of the tree can be a unit of work, and no such choice changes a bit. The
+tree goes on below the strands: no number of ranks cuts a strand, so its inner order is free. Its tokens
+go to two chains in turn, eight at a time, and the chains are merged like two strands. In a small launch
+every chain is a unit of its own, which keeps more of the GPU busy. In a large one a unit can be a whole
+strand or two, and several heads share what it reads.
+
 **Arithmetic.** The same tree gives the same bits only if every node computes the same function on
 every device. All arithmetic is float32 add, multiply, fused multiply-add and divide, rounded to
-nearest. No product feeds a separate addition, so a compiler has nothing to fuse. On CUDA a chain of
-additions is written as fused multiply-adds by one, because the LLVM snapshot in Triton 3.8 can
+nearest. No product feeds a separate addition, so a compiler has nothing to fuse. On CUDA a series
+of additions is written as fused multiply-adds by one, because the LLVM snapshot in Triton 3.8 can
 reorder plain ones. LLVM 23.1 and Triton 3.9 keep their order. The exponential is a polynomial of
 fused multiply-adds, because math libraries differ between devices. A
 [reference](../silkern/reference.py) in plain Python defines every operation, and a backend is
 correct when it returns the same bits.
+
+**Tensor cores.** GPUs of one kind compute the same function anyway, so the tree is all they need. With
+`tensor_cores=True`, logits and weighted values come from matrix products on the tensor cores of an
+NVIDIA GPU, all of one shape, with queries and weights in the 16 bits of the cache. The output has the
+same bits on any number of ranks and for any division of the work. They are not the reference's bits,
+because NVIDIA does not document how tensor cores round, and GPUs of another kind may return others.
 
 **Communication.** A rank sends one value per channel and two more per head, as many as without
 strands. They are float32, twice the size of a bfloat16 partial result, because rounding them on
@@ -78,11 +89,12 @@ cache, or drops it, and groups the slots by strand. A prefix sum over the counts
 every slot its place.
 
 **Attend** reads keys and values where they are. Gathering first moves them three times: read from
-the cache, written to a buffer, read again. The strands are summed in parallel, each by a SIMD group
-on Metal and a program on CUDA. It takes [eight tokens at a time](contract.md#attend) and scales them
-against a running maximum, so one pass is enough. Heads that share keys and values share the reads
-too, up to four at a time on Metal and up to eight on CUDA. More would not fit in registers. In a
-launch that is too small to fill the GPU, fewer heads share, because each of them is then done sooner.
+the cache, written to a buffer, read again. A unit of work is a SIMD group on Metal and a program on
+CUDA. It takes [eight tokens at a time](contract.md#attend) and scales them against a running maximum,
+so one pass is enough. Heads that share keys and values share the reads too, up to four at a time on
+Metal and up to eight on CUDA. More would not fit in registers. In a launch that is too small to fill
+the GPU, fewer heads share, because each of them is then done sooner. A matrix product on tensor cores
+takes sixteen tokens and sixteen heads.
 
 A logit is the sum of 32 runs of channels, one in each lane. On Metal, up to 32 logits fold at once:
 when two lanes meet, each of them goes on with half of the logits, and every lane ends up with one. For
@@ -94,16 +106,17 @@ when two lanes meet, each of them goes on with half of the logits, and every lan
 
 **Identical bits.** The [conformance suite](../silkern/verify.py) covers twelve geometries, with 1
 to 16384 selected tokens, three data types and up to 32 ranks, each with block tables of its own.
-Every slot that holds no token is NaN, so a wrong address cannot pass. An Apple M5 Max and an
-NVIDIA T4 return the reference's bits in every case. On Apple silicon, [separate
-processes](guide.md#several-ranks) that gather their partial results through a collective also agree
-to the bit.
+Every slot that holds no token is NaN, so a wrong address cannot pass. An Apple M5 Max, an NVIDIA T4
+and an NVIDIA L4 return the reference's bits in every case, however the work is divided. With tensor
+cores, each of the two NVIDIA GPUs returns the same bits on any number of ranks. On Apple silicon,
+[separate processes](guide.md#several-ranks) that gather their partial results through a collective also
+agree to the bit.
 
 **Generated text.** Qwen3-1.7B answers 64 problems from MATH-500 greedily. After a dense pass over
 the problem, each layer attends only to the 128 tokens with the largest attention logits. The runs
 share everything outside attention, so the way it is summed is their only difference. With one sum
-per rank, nine of ten generations change within 384 tokens. With SILKern none does, and the fastest
-decoding step takes less than 10 % longer.
+per rank, at least 58 of the 64 generations change within 384 tokens. With SILKern none does, and the
+fastest decoding step takes at most 10 % longer.
 
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-text-narrow.svg">
@@ -114,37 +127,45 @@ decoding step takes less than 10 % longer.
 buffer and to call MLX's or PyTorch's attention on it. The figure compares SILKern with the copy and
 the call that MLX LM makes when it decodes with Qwen4, for one layer, from the selected positions to
 the output, and for the attention shapes of six released models. The first three of them select tokens
-themselves. Every query selects 2048 of the 32768 tokens in its cache.
+themselves. Every query selects 2048 of the 32768 tokens in its cache. On the L4, the figure shows
+SILKern on tensor cores.
 
 <picture>
   <source media="(max-width: 767px)" srcset="../assets/fig-cost-narrow.svg">
-  <img src="../assets/fig-cost.svg" width="100%" alt="Speed of one sparse-attention layer against gathering the keys and values first, for the attention shapes of six models on an Apple M5 Max and an NVIDIA T4. SILKern is faster for all of them.">
+  <img src="../assets/fig-cost.svg" width="100%" alt="Speed of one sparse-attention layer against gathering the keys and values first, for the attention shapes of six models on an Apple M5 Max and on the tensor cores of an NVIDIA L4. SILKern is faster for all of them.">
 </picture>
 
-Microseconds per layer, gathering first → SILKern:
+Microseconds per layer, gathering first → SILKern. The last column is SILKern without tensor cores:
 
-| Model | Queries | Apple M5 Max | NVIDIA T4 |
-|---|---:|---:|---:|
-| Qwen4-35B-A3B | 1 | 38 → 26 | 260 → 34 |
-| Qwen4-35B-A3B | 8 | 229 → 78 | 1236 → 205 |
-| Qwen3.8-Flash-Next | 1 | 42 → 33 | 261 → 48 |
-| Qwen3.8-Flash-Next | 8 | 265 → 94 | 1520 → 270 |
-| Naive-N0.5-Flash | 1 | 55 → 37 | 361 → 55 |
-| Naive-N0.5-Flash | 8 | 372 → 144 | 2459 → 349 |
-| Qwen3-1.7B | 1 | 55 → 31 | 213 → 50 |
-| Qwen3-1.7B | 8 | 396 → 140 | 1074 → 321 |
-| Qwen3-8B | 1 | 58 → 31 | 219 → 53 |
-| Qwen3-8B | 8 | 414 → 144 | 1436 → 349 |
-| Llama-3.3-70B | 1 | 66 → 40 | 260 → 62 |
-| Llama-3.3-70B | 8 | 473 → 176 | 2007 → 421 |
+| Model | Queries | Apple M5 Max | NVIDIA L4 | L4, own arithmetic |
+|---|---:|---:|---:|---:|
+| Qwen4-35B-A3B | 1 | … → … | … → … | … |
+| Qwen4-35B-A3B | 8 | … → … | … → … | … |
+| Qwen3.8-Flash-Next | 1 | … → … | … → … | … |
+| Qwen3.8-Flash-Next | 8 | … → … | … → … | … |
+| Naive-N0.5-Flash | 1 | … → … | … → … | … |
+| Naive-N0.5-Flash | 8 | … → … | … → … | … |
+| Qwen3-1.7B | 1 | … → … | … → … | … |
+| Qwen3-1.7B | 8 | … → … | … → … | … |
+| Qwen3-8B | 1 | … → … | … → … | … |
+| Qwen3-8B | 8 | … → … | … → … | … |
+| Llama-3.3-70B | 1 | … → … | … → … | … |
+| Llama-3.3-70B | 8 | … → … | … → … | … |
 
-The caches are in float16, each on one rank. The times are the fastest of many evaluations. On
-Apple silicon they are what one more layer adds to a chain, because a single synchronized call mostly
-measures the round trip to the GPU. On CUDA they are one replay of a captured graph.
+Every layer reads a cache of its own, as in a model, so keys and values come from memory and not from the
+GPU's own cache. The caches are in float16 on the M5 Max and in bfloat16 on the L4, each on one rank. On
+Apple silicon a time is what one more layer adds to a sequence of them, because a single synchronized
+call mostly measures the round trip to the GPU. On CUDA it is the share of one layer in a captured graph.
+The table has the median, and half of the evaluations lie within … % of it on the M5 Max and within … %
+on the L4.
 
-MLX LM's call has one query for every head. For some shapes it is faster to pass the heads that share
-a key as the queries of one head. SILKern is still 1.3 to 7.6 times as fast as the faster of the two.
-The second call gains most with eight queries on the T4, where the lead shrinks from 3.3–7.0 times to 1.8–3.0 times.
+On the L4, SILKern's own arithmetic takes up to … % longer than tensor cores, and is … to … times as fast
+as gathering first. It returns the bits of an Apple GPU.
+
+MLX LM's call has one query for every head. It can be faster to pass the heads that share a key as the
+queries of one head. This gains most for Naive-N0.5-Flash with 8 queries, where SILKern's lead shrinks
+from … to … times on the M5 Max and from … to … times on the L4. SILKern is still … to … times as fast as
+the faster of the two calls.
 
 ## Related work
 
@@ -172,13 +193,13 @@ by adding integers [[14]](#references).
 - In every measurement the ranks shared one GPU. The time of a collective between GPUs is not
   included.
 - The comparison above is with a copy and the framework's own attention. vLLM, MLX LM and FlashInfer
-  also have kernels that read a selection in place, each for some attention shapes. FlashInfer's uses
-  tensor cores and is usually faster than SILKern once the CPU has made a plan for the selection.
+  also have kernels that read a selection in place, each for some attention shapes. Those of vLLM and
+  FlashInfer use tensor cores as well and can be faster than SILKern.
 - The kernels are made for grouped queries, where up to about 16 heads share a key. Where dozens of
-  heads do, as in multi-head latent attention, a batch of queries is served faster by gathering the
-  rows and multiplying all heads at once. With 128 heads on one key and eight queries, that takes
-  32 % of the time on the M5 Max and 37 % on the T4.
-- The T4 is older than the GPUs Triton supports officially. Run
+  heads do, as in multi-head latent attention, it can be faster to gather the rows and to multiply all
+  heads at once. With 128 heads on one key and 8 queries, that takes … % of SILKern's time on the M5 Max
+  and … % on the L4.
+- Another GPU can differ from the three that were checked. Run
   [`silkern-verify`](guide.md#check-your-own-machine) on yours.
 
 ## References

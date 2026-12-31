@@ -8,7 +8,7 @@ import random
 import pytest
 
 from silkern import Partial, SilkernError, combine_reference
-from silkern.cuda import _heads_at_once
+from silkern.cuda import _divide
 from silkern.float32 import exp, single
 from silkern.verify import MATRIX, Backend, Cell, Fixture, _same
 
@@ -111,13 +111,13 @@ def test_nan_in_a_selected_token_reaches_the_output(attending, where, tokens) ->
     assert all(math.isnan(v) for v in attending.tolist(output)[0][0])
 
 
-@pytest.mark.parametrize("strands, levels", [(1, (0, 1, 2)), (4, (0, 2, 1, 2))],
-                         ids=["within a strand", "between strands"])
+@pytest.mark.parametrize("strands, levels", [(1, (0, 0, 1, 0, 2)), (1, (0, 2, 1)), (4, (0, 2, 1, 2))],
+                         ids=["within a chain", "between chains", "between strands"])
 @pytest.mark.parametrize("step, kept", [(33.0, True), (37.5, False)],
                          ids=["2^-95 of it", "2^-108 of it"])
 def test_a_value_that_has_all_but_vanished_is_zero(attending, strands, levels, step, kept) -> None:
     """No number may come near the subnormal ones. Only the first token has a value; the logits
-    of the others lie up to two steps above its own."""
+    of the others lie up to two steps above its own. Chunks go to the two chains of a strand in turn."""
     dim, size = 32, 8 * len(levels)
     level = [levels[t // 8 if strands == 1 else t % strands] for t in range(size)]
     keys = [[[step * up] * dim] for up in level]
@@ -190,7 +190,17 @@ def test_every_weight_has_the_bits_of_the_reference(attending) -> None:
     assert _same(weights, [[exp(logit) for logit in row] for row in logits])
 
 
-def test_a_cuda_program_takes_as_many_heads_as_pays() -> None:
-    """Fewer while the GPU is not busy, and fewer if more would compute a head too often."""
-    assert [_heads_at_once(heads, 10**6, 200) for heads in (1, 2, 4, 7, 8, 12, 16)] == [1, 2, 4, 8, 8, 4, 8]
-    assert [_heads_at_once(8, warps, 200) for warps in (64, 128, 256)] == [2, 4, 8]
+def test_a_cuda_launch_is_divided_by_its_size() -> None:
+    """What an L4 does fastest, with 58 SMs. A program gets less work while SMs would be idle."""
+    def divide(blocks, members, segments, *, warps=4, parts=None):
+        return _divide(blocks, members, 2 * segments, warps, 58, tensor_cores=warps == 4, parts=parts)
+
+    assert [divide(10**4, heads, 32, warps=2)[1] for heads in (1, 2, 4, 7, 8, 12, 16)] == [
+        1, 2, 4, 8, 8, 4, 8]
+    assert [divide(2, 8, segments, warps=2) for segments in (32, 8)] == [(64, 4), (16, 4)]
+    assert [divide(16, 8, segments, warps=2) for segments in (32, 4)] == [(32, 8), (8, 4)]
+    assert divide(2, 8, 32, warps=2, parts=8) == (8, 4)
+    assert [divide(2, 8, segments) for segments in (32, 16, 8, 4)] == [
+        (32, 16), (16, 16), (16, 16), (8, 16)]
+    assert [divide(16, 8, segments) for segments in (32, 4, 1)] == [(16, 16), (4, 16), (2, 16)]
+    assert divide(2, 8, 32, parts=64) == (64, 16)

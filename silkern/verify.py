@@ -9,12 +9,14 @@ a wrong address cannot go unnoticed. The checks are equalities, not tolerances:
 ``attention``  the output has the reference's bits
 ``degrees``    the output has the same bits at every degree
 ``folded``     so it has when each rank folds its own parts before sending them
-``shared``     and with every number of heads that a program can reduce at once
+``divided``    and however the work is divided between the cores of the GPU
 ``batch``      each row alone gives the bits it gives inside the batch
 ``repeat``     a second evaluation, on inputs in another memory layout, changes nothing
 
-A backend may add checks of its own; CUDA adds graph replay, allocation, and
-guarded buffers. A failing cell is reported with its geometry, never raised.
+CUDA adds graph replay, allocation, guarded buffers, and ``tensor_cores``: matrix
+products give a row the same bits at every degree, alone and however the work is
+divided, and lie close to the reference. A failing cell is reported with its
+geometry, never raised.
 """
 
 from __future__ import annotations
@@ -33,10 +35,14 @@ from silkern import reference
 from silkern.errors import SilkernError
 from silkern.float32 import single
 from silkern.geometry import integer
+from silkern.reference import CHAINS
 
-CHECKS = ("localize", "attention", "degrees", "folded", "shared", "batch", "repeat")
+CHECKS = ("localize", "attention", "degrees", "folded", "divided", "batch", "repeat")
 #: The two ways the CUDA backend localizes: a whole row at once, or tile by tile.
 ARMS = ("row_stable", "tiled_stable")
+#: How far the output of tensor cores may lie from the reference. They round the weights to the
+#: 16 bits of the cache, and no value in it is larger than 4.
+NEAR = 2**-6
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,8 +77,8 @@ class Cell:
                     strands=self.strands, max_ranks=self.max_ranks)
 
 
-#: Widths straddle a chunk (8), a SIMD group (32), one column per Metal thread (512), one
-#: launch on CUDA (4096), and the limit. 17 rows are too many to share between CUDA programs.
+#: Widths straddle a chunk (8), a SIMD group (32), one column per Metal thread (512), a whole row
+#: per CUDA program (4096), and the limit. 17 rows are too many to share between CUDA programs.
 #: In one cell four strands share every run of tokens. Between one and nine heads share keys
 #: and values, which have between 32 and 576 channels. Eight share short ones and long ones,
 #: which the kernels load in another order.
@@ -148,10 +154,12 @@ class Backend:
     name = "reference"
     device = "Python"
     attention = True
-    #: How many heads that read the same keys a program can reduce at once. By default that
-    #: follows from the size of the launch, so the ``shared`` check tries all of them.
-    sharing: tuple[int, ...] = ()
     metadata: dict[str, Any] = {}
+
+    def divisions(self, cell: Cell, segments: int) -> list[dict[str, Any]]:
+        """Options of ``attend`` that divide the work on so many segments in other ways. By itself,
+        ``attend`` follows the size of the launch, which is small in every cell."""
+        return []
 
     def array(self, data: list, dtype: str = "int32", layout: int = 0) -> Any:
         return data
@@ -252,6 +260,12 @@ def _same(a: Any, b: Any) -> bool:
     return a == b and math.copysign(1.0, a) == math.copysign(1.0, b)
 
 
+def _close(a: Any, b: Any) -> bool:
+    if isinstance(a, list):
+        return all(map(_close, a, b))
+    return abs(a - b) <= NEAR
+
+
 def _run(backend: Backend, cell: Cell, seed: int) -> CellReport:
     report = CellReport(backend.name, asdict(cell))
     try:
@@ -265,11 +279,11 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
     cell = fixture.cell
     correct = Backend()
     checks = dict.fromkeys(CHECKS if backend.attention else ("localize", "repeat"), True)
-    want: list | None = None
-    first: list | None = None
+    want = near = first = first_product = None
     for degree in cell.degrees:
         partials, again = [], []
-        shared = {n: [] for n in backend.sharing if n < 2 * cell.heads // cell.groups}
+        ways = backend.divisions(cell, cell.strands // degree)
+        divided = [[] for _ in ways]
         for rank in range(degree):
             table, keys, values = fixture.split(degree, rank)
             geometry = dict(dcp_size=degree, dcp_rank=rank, **cell.geometry)
@@ -286,11 +300,14 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
                               *backend.cache(keys, values, cell.dtype, layout)]
                     (again if layout else partials).append(backend.attend(*floats, slots, counts))
                     if layout == 0:
-                        for n, parts in shared.items():
-                            parts.append(backend.attend(*floats, slots, counts, shared=n))
+                        for way, parts in zip(ways, divided, strict=True):
+                            parts.append(backend.attend(*floats, slots, counts, **way))
             if degree == 1 and backend.attention:
                 want = correct.combine([correct.attend(fixture.queries, keys, values, *expected)])
                 checks["batch"] = _rows_alone(backend, fixture, floats, slots, counts, want)
+                if any("tensor_cores" in way for way in ways):  # They take queries in 16 bits too.
+                    rounded = backend.tolist(backend.array(fixture.queries, cell.dtype))
+                    near = correct.combine([correct.attend(rounded, keys, values, *expected)])
         if not backend.attention:
             continue
         got = backend.tolist(backend.combine(partials))
@@ -300,18 +317,27 @@ def _check(backend: Backend, fixture: Fixture) -> dict[str, bool]:
         checks["folded"] &= _same(
             backend.tolist(backend.combine([backend.fold(p) for p in partials])), first
         )
-        checks["shared"] &= all(
-            _same(backend.tolist(backend.combine(parts)), first) for parts in shared.values())
+        for way, parts in zip(ways, divided, strict=True):
+            other = backend.tolist(backend.combine(parts))
+            if "tensor_cores" in way:
+                if first_product is None:
+                    first_product = other
+                    checks["tensor_cores"] = _rows_alone(
+                        backend, fixture, floats, slots, counts, other, **way)
+                checks["tensor_cores"] &= _same(other, first_product) and _close(other, near)
+            else:
+                checks["divided"] &= _same(other, first)
         checks["repeat"] &= _same(backend.tolist(backend.combine(again)), first)
     return {**checks, **backend.extra(fixture)}
 
 
-def _rows_alone(backend, fixture, floats, slots, counts, want) -> bool:
+def _rows_alone(backend, fixture, floats, slots, counts, want, **options) -> bool:
     queries, keys, values = floats
     return all(
         _same(
             backend.tolist(backend.combine([backend.attend(
-                queries[row : row + 1], keys, values, slots[row : row + 1], counts[row : row + 1]
+                queries[row : row + 1], keys, values, slots[row : row + 1], counts[row : row + 1],
+                **options,
             )])),
             [want[row]],
         )
@@ -337,8 +363,6 @@ def run(backend: Backend, cells: Sequence[Cell] = MATRIX, *, seed: int = 0) -> R
 class MLXBackend(Backend):
     """Metal on the GPU, or MLX's own operations on the CPU for localization alone."""
 
-    sharing = (1, 2, 4)
-
     def __init__(self, *, metal: bool) -> None:
         from silkern import mlx
 
@@ -361,6 +385,11 @@ class MLXBackend(Backend):
     def tolist(self, array):
         return array.tolist()
 
+    def divisions(self, cell, segments):
+        members = cell.heads // cell.groups
+        ways = [dict(shared=n, chains=c) for n in (1, 2, 4) if n < 2 * members for c in (1, 2)]
+        return [*ways, dict(parts=segments)]
+
     def localize(self, *arrays, **geometry):
         return self.api.localize_mlx(*arrays, **geometry, stream=self.stream)
 
@@ -378,7 +407,6 @@ class CUDABackend(Backend):
     """The Triton kernels on the current CUDA device; ``tile_size`` forces tiled localization."""
 
     GUARD = 64
-    sharing = (1, 2, 4, 8)
 
     def __init__(self, tile_size: int | None = None) -> None:
         import torch
@@ -403,6 +431,14 @@ class CUDABackend(Backend):
 
     def tolist(self, array):
         return array.tolist()
+
+    def divisions(self, cell, segments):
+        members, chains = cell.heads // cell.groups, CHAINS * segments
+        ways = [dict(shared=n, parts=chains // leaves) for n, leaves in ((1, 8), (2, 4), (4, 2), (8, 1))
+                if n < 2 * members and leaves <= chains]
+        if cell.dtype != "float32":
+            ways += [dict(tensor_cores=True, parts=chains // leaves) for leaves in (1, 8) if leaves <= chains]
+        return ways
 
     def localize(self, *arrays, **geometry):
         return self.api.localize_cuda(*arrays, **geometry, tile_size=self.tile_size)
@@ -455,7 +491,7 @@ class CUDABackend(Backend):
                 *bound[:3], dcp_size=1, dcp_rank=0, **cell.geometry, tile_size=self.tile_size,
                 out=(slots, counts), workspace=workspace)
             state = self.api.attend_cuda(  # As in a large launch, where most heads share a program.
-                *bound[3:], slots, counts, shared=self.sharing[-1], out=reference.Partial(*partial))
+                *bound[3:], slots, counts, shared=8, out=reference.Partial(*partial))
             self.api.combine_cuda([state], out=output)
 
         launch()

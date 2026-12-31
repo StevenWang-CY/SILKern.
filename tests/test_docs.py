@@ -7,13 +7,15 @@ import os
 import re
 import subprocess
 import sys
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
-from render_tables import closest, latent, layer_table, narrowed  # tools/ is on pytest's path
+from render_tables import EVIDENCE, filled, quotes, record  # tools/ is on pytest's path
 
-from silkern.verify import cuda_unavailable
+from silkern import __version__
+from silkern.verify import MATRIX, cuda_unavailable
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCUMENTS = sorted([*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md"), *(
@@ -89,15 +91,32 @@ def test_ranks_in_separate_processes_print_one_digest(tmp_path, ranks) -> None:
     assert len(alone) == 1 and together == alone * ranks
 
 
-def test_the_report_quotes_the_records() -> None:
-    report = (ROOT / "docs" / "report.md").read_text()
-    for quoted in (layer_table(), closest(), narrowed(), latent()):
-        assert re.sub(r"\s+", " ", quoted) in re.sub(r"\s+", " ", report), quoted
-    record = json.loads((ROOT / "evidence" / "decode-qwen3-1.7b.json").read_text())
-    arms = record["arms"]
-    for ranks in (1, 2, 4, 8):
-        strands, usual = arms[f"strands/{ranks}"], arms[f"per-rank/{ranks}"]
-        assert set(strands["identical_after_step"]) == {record["requests"]}  # "With SILKern none does."
-        if ranks > 1:  # "Nine of ten generations change."
-            assert usual["identical_after_step"][383] <= record["requests"] / 10
-        assert strands["fastest_step_s"] < 1.1 * usual["fastest_step_s"]  # "Less than 10 % longer."
+def test_the_documents_quote_the_records() -> None:
+    for name, passages in quotes().items():
+        text = (ROOT / name).read_text()
+        assert filled(text, passages) == text, f"run tools/render_tables.py, which updates {name}"
+    decoded = record("decode-qwen3-1.7b")
+    for ranks in (1, 2, 4, 8):  # "With SILKern none does."
+        same = decoded["arms"][f"strands/{ranks}"]["identical_after_step"]
+        assert same == [decoded["requests"]] * decoded["steps"]
+
+
+def test_every_device_that_the_report_names_passed() -> None:
+    for device in ("apple-m5-max", "nvidia-t4", "nvidia-l4"):
+        conformance = record(f"conformance-{device}")
+        checks = [cell["checks"] for cell in conformance["cells"]]
+        assert conformance["ok"] and len(checks) == 2 * len(MATRIX)
+        assert device == "apple-m5-max" or any("tensor_cores" in names for names in checks)
+
+
+def test_the_evidence_is_complete_and_of_this_major_version() -> None:
+    """Another major version has other bits, so its records say nothing about these kernels."""
+    listed = dict(reversed(line.split()) for line in (EVIDENCE / "SHA256SUMS").read_text().splitlines())
+    files = {path.name: path.read_bytes() for path in EVIDENCE.glob("*.json")}
+    assert listed == {name: sha256(data).hexdigest() for name, data in files.items()}
+    described = (EVIDENCE / "README.md").read_text()
+    for name, data in files.items():
+        contents = json.loads(data)
+        version = contents.get("metadata", contents)["silkern"]
+        assert version.split(".")[0] == __version__.split(".")[0], name
+        assert f"`{name}`" in described

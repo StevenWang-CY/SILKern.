@@ -50,7 +50,7 @@ Call `localize` without `strands` if you only need slots for another attention k
 ## Apple silicon
 
 ```bash
-python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.2.0/silkern-3.2.0-py3-none-any.whl"
+python -m pip install "silkern[mlx] @ https://github.com/StevenWang-CY/SILKern./releases/download/v4.0.0/silkern-4.0.0-py3-none-any.whl"
 ```
 
 ```python
@@ -73,8 +73,8 @@ if mx.metal.is_available():
 ```
 
 - Results are lazy, like every MLX array. A whole decode step can stay one graph.
-- `parts=` and `shared=` say how the work is divided between GPU cores. The defaults follow from the
-  shapes and the number of queries, and no choice changes a bit.
+- `parts=`, `shared=` and `chains=` say how the work is divided between GPU cores. The defaults follow
+  from the shapes and the number of queries, and no choice changes a bit.
 - `localize_mlx` runs a Metal kernel on a GPU stream and MLX's own operations on a CPU
   stream. Attention needs Metal.
 - Pass the whole cache. MLX copies a slice whose rows are not contiguous before a kernel can read
@@ -87,7 +87,7 @@ if mx.metal.is_available():
 ## NVIDIA
 
 ```bash
-python -m pip install "silkern[gpu] @ https://github.com/StevenWang-CY/SILKern./releases/download/v3.2.0/silkern-3.2.0-py3-none-any.whl"
+python -m pip install "silkern[gpu] @ https://github.com/StevenWang-CY/SILKern./releases/download/v4.0.0/silkern-4.0.0-py3-none-any.whl"
 ```
 
 Every function takes `out=`, the buffers to write into. A call that receives them allocates
@@ -142,11 +142,21 @@ graph.replay()
   the graph becomes invalid.
 - Tensors must be contiguous. Only `keys` and `values` may be views whose rows lie apart:
   `cache.transpose(0, 1)` of a cache that stores heads before tokens, or `latent[..., :512]`.
-- `shared=` says how many heads that read the same keys share a program. The default follows from the
-  shapes and the number of queries, and no choice changes a bit. A larger batch can compile another
-  kernel, so warm up with the largest one, or pass `shared=` to keep to one kernel.
-- Rows wider than 4096 are localized in tiles. Pass `workspace=`, sized by
-  `silkern.cuda.workspace_shape`, to keep that free of allocation too.
+- `parts=` and `shared=` say how many programs a row gets and how many heads that read the same keys
+  a program takes. The defaults follow from the shapes and the number of queries, and no choice changes
+  a bit. If `out` is given, it has room for some number of parts, and that is the default. A batch of
+  another size can compile another kernel, so warm up with every size, or pass both to keep to one.
+- Rows wider than 4096 are localized in tiles, or wider than 8192 if a batch has at most 16. Pass
+  `workspace=`, sized by `silkern.cuda.workspace_shape`, to keep that free of allocation too.
+
+### Tensor cores
+
+`attend_cuda(..., tensor_cores=True)` takes logits and weighted sums from matrix products. The cache
+has to be in float16 or bfloat16, and bfloat16 needs compute capability 8.0 to be fast. The strands and
+their tree stay the same, so the output still has the same bits on every number of ranks, however the
+work is divided. But NVIDIA does not document how tensor cores round, so these bits are not the
+reference's, and GPUs of another kind may return others. Use it if all ranks have the same GPUs, and
+the default if different GPUs have to agree. `silkern-verify` checks both on your device.
 
 ## Several ranks
 

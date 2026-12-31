@@ -9,9 +9,9 @@ rank's paged KV cache. Position ``t`` survives when it is nonnegative, its owner
 ``(t // interleave) % dcp_size`` is this rank, and its local block is mapped.
 Survivors are grouped by strand and keep the selector's order inside each strand.
 
-**Attend** reduces one strand at a time, in that order, eight tokens at once: a
-running maximum of the logits, a running sum of the weights, and a running sum
-of the weighted values.
+**Attend** deals the tokens of a strand to its two chains, eight at a time and in
+that order. A chain keeps a running maximum of the logits, a running sum of the
+weights, and a running sum of the weighted values. Then the two chains are merged.
 
 **Combine** folds partial results in half: the first half onto the second, until
 one is left. Strands ``v`` and ``v + n/2`` meet at every level, so the strands
@@ -35,6 +35,9 @@ from silkern.geometry import MAX_ROW_WIDTH, MAX_STRANDS, Geometry
 LANES = 32
 #: Tokens reduced against one running maximum.
 CHUNK = 8
+#: Chains that the chunks of a strand go to in turn. No number of ranks cuts a strand, so
+#: how it is summed is free to choose, and two threads can share the work on it.
+CHAINS = 2
 
 
 class Partial(NamedTuple):
@@ -154,12 +157,13 @@ def _dot(query: Sequence[float], key: Sequence[float]) -> float:
     return sums[0]
 
 
-def _strand(
-    query: Sequence[float], keys: Sequence, values: Sequence, slots: Sequence[int], dim: int
+def _chain(
+    query: Sequence[float], keys: Sequence, values: Sequence, slots: Sequence[int], dim: int,
+    first: int,
 ) -> tuple[list[float], float, float]:
-    """One head over one strand: ``(weighted values, weight, peak)``."""
+    """One head over one chain of a strand: ``(weighted values, weight, peak)``."""
     total, weight, peak = [0.0] * dim, 0.0, -math.inf
-    for start in range(0, len(slots), CHUNK):
+    for start in range(first * CHUNK, len(slots), CHAINS * CHUNK):
         chunk = slots[start : start + CHUNK]
         logits = [_dot(query, keys[slot]) for slot in chunk]
         top = max(peak, *(logit for logit in logits if logit == logit), -math.inf)
@@ -201,8 +205,10 @@ def attend_reference(
         for segment, end in enumerate(ends):
             chosen = slots[row][end - lengths[segment] : end]
             states = [
-                _strand([single(q * factor) for q in query[head]],
-                        *by_group[head * groups // heads], chosen, value_dim)
+                _merge(*(
+                    _chain([single(q * factor) for q in query[head]],
+                           *by_group[head * groups // heads], chosen, value_dim, first)
+                    for first in range(CHAINS)))
                 for head in range(heads)
             ]
             for field, items in zip(parts[segment], zip(*states, strict=True), strict=True):

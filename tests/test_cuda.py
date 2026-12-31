@@ -42,13 +42,17 @@ def test_a_cache_may_be_a_view_whose_rows_lie_apart() -> None:
 
 
 @pytest.mark.parametrize("value_dim", [96, 256])
-def test_how_many_heads_share_a_program_changes_no_bit(value_dim) -> None:
+def test_how_the_work_is_divided_changes_no_bit(value_dim) -> None:
     keys, values = (torch.randn(512, 1, dim).cuda() for dim in (64, value_dim))
     default = _attention(keys, values)
-    for shared in (1, 2, 4, 8):
-        assert torch.equal(_attention(keys, values, shared=shared), default)
-    with pytest.raises(SilkernError, match="1, 2, 4 or 8"):
-        _attention(keys, values, shared=3)
+    for options in (*({"shared": n} for n in (1, 2, 4, 8)), *({"parts": n} for n in (8, 16, 32, 64))):
+        assert torch.equal(_attention(keys, values, **options), default), options
+    for options, message in (
+        ({"shared": 3}, "1, 2, 4 or 8"), ({"parts": 4}, "from 8 to 64"), ({"parts": 24}, "power of two"),
+        ({"parts": 8.0}, "integer"), ({"tensor_cores": True}, "float16 or bfloat16"),
+    ):
+        with pytest.raises(SilkernError, match=message):
+            _attention(keys, values, **options)
 
 
 @pytest.mark.parametrize("change", [
@@ -64,7 +68,7 @@ def test_malformed_attention_inputs_are_refused(change) -> None:
     good = dict(
         queries=_zeros(1, 2, 32), keys=_zeros(8, 1, 32), values=_zeros(8, 1, 32),
         slots=_zeros(1, 4, dtype=torch.int32), counts=torch.tensor([4], dtype=torch.int32).cuda())
-    assert attend_cuda(**good).peak.shape == (1, 1, 2)
+    assert combine_cuda(attend_cuda(**good)).shape == (1, 2, 32)
     with pytest.raises(SilkernError):
         attend_cuda(**{**good, **{name: value.cuda() for name, value in change.items()}})
     with pytest.raises(SilkernError):  # The good inputs, but one of them on the host.

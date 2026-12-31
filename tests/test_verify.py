@@ -113,13 +113,46 @@ class ManyHeads(Backend):
 class FourAtOnce(Backend):
     """Goes wrong only when a program reduces four heads, which no launch of this size does by itself."""
 
-    sharing = (1, 2, 4, 8)
+    def divisions(self, cell, segments):
+        return [dict(shared=n) for n in (1, 2, 4, 8)]
 
-    def attend(self, *arrays, shared=None, **options):
-        partial = super().attend(*arrays, **options)
+    def attend(self, *arrays, shared=None):
+        partial = super().attend(*arrays)
         if shared != 4:
             return partial
         return partial._replace(weight=[[[2 * w for w in row] for row in part] for part in partial.weight])
+
+
+class TensorCores(Backend):
+    """Matrix products that add the weights exactly as the reference does."""
+
+    def divisions(self, cell, segments):
+        return [dict(tensor_cores=True)]
+
+    def attend(self, *arrays, tensor_cores=False):
+        partial = super().attend(*arrays)
+        if not tensor_cores:
+            return partial
+        change = self.change(len(partial.weight))
+        return partial._replace(
+            weight=[[[w * change for w in row] for row in part] for part in partial.weight])
+
+    def change(self, segments):
+        return 1.0
+
+
+class RanksShow(TensorCores):
+    """The sum of the weights follows the number of threads, and that the number of ranks."""
+
+    def change(self, segments):
+        return 1 + segments * 2**-20
+
+
+class FarOff(TensorCores):
+    """The same bits everywhere, but the wrong ones."""
+
+    def change(self, segments):
+        return 1.5
 
 
 @pytest.mark.parametrize("mutant, caught", [
@@ -128,7 +161,10 @@ class FourAtOnce(Backend):
     (Unsettled, {"attention"}),
     (HeavyTail, {"attention"}),
     (ManyHeads, {"attention"}),
-    (FourAtOnce, {"shared"}),
+    (FourAtOnce, {"divided"}),
+    (TensorCores, set()),
+    (RanksShow, {"tensor_cores"}),
+    (FarOff, {"tensor_cores"}),
     (Shuffled, {"localize", "attention", "degrees", "repeat"}),
     (OneStrandPerRank, {"attention", "degrees"}),
     (NeighboursFirst, {"attention", "degrees", "folded"}),
