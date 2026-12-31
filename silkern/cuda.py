@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from silkern.errors import SilkernError
-from silkern.geometry import MAX_ROW_WIDTH, Geometry, integer
+from silkern.geometry import MAX_ROW_WIDTH, Geometry, integer, one_of
 from silkern.reference import CHAINS, LANES, Partial, check_attention
 
 if TYPE_CHECKING:
@@ -545,6 +545,12 @@ def localize_cuda(
     return slots, counts
 
 
+def _product_dtypes(torch: Any, device: Any = None) -> tuple:
+    """The types that the tensor cores of a GPU can multiply and add up in float32."""
+    recent = torch.cuda.get_device_capability(device) >= (8, 0)
+    return (torch.float16, torch.bfloat16) if recent else (torch.float16,)
+
+
 def _warps(channels: int, tensor_cores: bool) -> int:
     """Threads for the values: those of eight tokens then fill 32 registers of each."""
     return 4 if tensor_cores else min(max(channels // 128, 1), 4)
@@ -601,8 +607,10 @@ def attend_cuda(
     size of the launch, or ``parts`` from the size of ``out``.
 
     With ``tensor_cores``, matrix products take the place of SILKern's own arithmetic, for a cache in
-    float16 or bfloat16. The output still has the same bits on every number of ranks, if their GPUs
-    are of one kind, but not those of the reference or of another kind.
+    float16 or bfloat16. Queries and weights are rounded to the cache's type, and a program takes up
+    to sixteen heads, whatever ``shared`` says. The output still has the same bits on every number of
+    ranks, if their GPUs are of one kind, but not those of the reference or of another kind. Leave it
+    off on GPUs before Ampere, which are slower with it.
     """
     torch = _load_torch()
     floats = (torch.float32, torch.bfloat16, torch.float16)
@@ -615,22 +623,23 @@ def attend_cuda(
     _, segments = _tensor(torch, "counts", counts, (batch, None), (torch.int32,))
     check_attention(
         heads=heads, groups=groups, key_dim=key_dim, value_dim=value_dim, segments=segments)
-    if tensor_cores and keys.dtype == torch.float32:
-        raise SilkernError("tensor cores need a cache in float16 or bfloat16")
-    if shared is not None and integer("shared", shared) not in (1, 2, 4, 8):
-        raise SilkernError("shared must be 1, 2, 4 or 8")
+    if tensor_cores and keys.dtype not in _product_dtypes(torch, keys.device):
+        raise SilkernError(
+            "tensor cores need a cache in float16, or in bfloat16 from compute capability 8.0 on")
+    if shared is not None:
+        shared = one_of("shared", shared, (1, 2, 4, 8))
     members, chains = heads // groups, CHAINS * segments
     channels, run = triton.next_power_of_2(value_dim), key_dim // LANES
     warps = _warps(channels, tensor_cores)
-    if parts is None and out is not None:
-        parts = len(out[0])
+    if parts is None and out is not None and len(out):  # An empty one is refused below.
+        parts, *_ = _tensor(torch, "values", out[0], (None, batch, heads, value_dim), (torch.float32,))
     parts, together = _divide(
         batch * groups, members, chains, warps,
         torch.cuda.get_device_properties(queries.device).multi_processor_count,
         tensor_cores=tensor_cores, parts=None if parts is None else integer("parts", parts))
     least = max(1, chains // _MAX_LEAVES)
     if not least <= parts <= chains or parts & (parts - 1):
-        raise SilkernError(f"parts must be a power of two from {least} to {chains}")
+        raise SilkernError(f"parts, or those of out, must be a power of two from {least} to {chains}")
     if tensor_cores or shared is None:
         shared = together
     else:
@@ -656,7 +665,8 @@ def _fold(
 ) -> list:
     torch = _load_torch()
     partials = [partials] if isinstance(partials, Partial) else partials
-    shapes = {tuple(partial.values.shape) for partial in partials}
+    shapes = {_tensor(torch, "values", partial.values, (None,) * 4, (torch.float32,), view=True)
+              for partial in partials}
     if len(shapes) != 1:
         raise SilkernError("partials must have one shape")
     parts, batch, heads, dim = shapes.pop()
@@ -673,6 +683,8 @@ def _fold(
         strict=True,
     ):
         _tensor(torch, name, field, shape, (torch.float32,))
+    if leaves == 1 and out is None and not normalize:  # Nothing is left to fold.
+        return fields
     lead = () if normalize else (1,)
     names = {"output": (batch, heads, dim)} if normalize else {
         "values": (*lead, batch, heads, dim), "weight": (*lead, batch, heads),
@@ -692,8 +704,6 @@ def fold_cuda(partial: Partial, *, out: Partial | None = None) -> Partial:
 
     A partial result with one part is returned as it is, unless ``out`` asks for a copy.
     """
-    if out is None and isinstance(partial, Partial) and len(partial.values) == 1:
-        return partial
     return Partial(*_fold(partial, out, normalize=False))
 
 

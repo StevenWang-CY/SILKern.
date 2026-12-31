@@ -70,8 +70,9 @@ gathering [can be faster](docs/report.md#limits).
 </picture>
 
 **It can use tensor cores.** With `tensor_cores=True`, SILKern takes its sums from matrix products on
-NVIDIA GPUs, as on the L4 in the figure. The bits then stay the same on any number of GPUs of one kind.
-Without it, Apple GPUs and different NVIDIA GPUs all [return the same bits](docs/report.md#method).
+NVIDIA GPUs, as on the L4 in the figure. The output still has the same bits on any number of ranks, if
+all of them have the same kind of GPU. By default, Apple GPUs and different NVIDIA GPUs [agree as
+well](docs/report.md#method).
 
 The [report](docs/report.md) explains the method, the measurements and their limits.
 

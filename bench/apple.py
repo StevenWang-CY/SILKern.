@@ -4,8 +4,9 @@ A decode step evaluates many layers in one command buffer, so a synchronized cal
 layer mostly measures the round trip to the GPU. This benchmark builds a short and a long
 chain of layers, each layer depending on the one before, evaluates both, and divides the
 difference: the cost one more layer adds. The layers of a chain read different caches in turn,
-as in a model. Chains take milliseconds, because the GPU lowers its clock after shorter ones.
-All arms take turns, and the median of their turns counts.
+as in a model. The clock starts once a chain is encoded and sent to the GPU, so a busy CPU does not
+count. Chains take milliseconds, because the GPU lowers its clock after shorter ones. All arms take
+turns, and the median of their turns counts.
 
     python -m bench.apple --output apple.json
 """
@@ -14,10 +15,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import time
 from collections.abc import Callable
 from pathlib import Path
+
+# MLX sends a command buffer once the arrays that it binds pass a limit, here after every layer. The
+# GPU would then wait for the CPU to encode the next one. Without the limit a chain is one buffer.
+os.environ.update(MLX_MAX_OPS_PER_BUFFER="1000000", MLX_MAX_MB_PER_BUFFER="1000000")
 
 import mlx.core as mx
 
@@ -35,12 +41,15 @@ def chain(layer: Callable[[mx.array, int], mx.array], state: mx.array, length: i
         return x
 
     compiled = mx.compile(run)
-    return lambda: mx.eval(compiled(state))
+    return lambda: compiled(state)
 
 
-def clock(run: Callable[[], None]) -> float:
+def clock(run: Callable[[], mx.array]) -> float:
+    """Seconds from the moment that a chain is encoded until the GPU has finished it."""
+    output = run()
+    mx.async_eval(output)
     start = time.perf_counter()
-    run()
+    mx.eval(output)
     return time.perf_counter() - start
 
 
@@ -58,7 +67,7 @@ def measure(
               for name, layer in layers.items() for n in (caches, caches + more)}
     order = list(chains)
     for key in order:  # Compile.
-        chains[key]()
+        mx.eval(chains[key]())
     times: dict[str, list[float]] = {name: [] for name in layers}
     began, turn = time.perf_counter(), 0
     while turn < 20 or time.perf_counter() - began < seconds:

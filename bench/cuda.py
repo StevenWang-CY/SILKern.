@@ -52,8 +52,11 @@ def clock(graph: torch.cuda.CUDAGraph, replays: int) -> float:
 
 def measure(arms: dict[str, Callable[[int], object]], *, caches: int) -> dict:
     """Microseconds per layer. A graph has one layer for each cache."""
-    graphs = {name: captured(lambda arm=arm: [arm(i) for i in range(caches)] and None)
-              for name, arm in arms.items()}
+    def layers(arm: Callable[[int], object]) -> None:
+        for i in range(caches):
+            arm(i)
+
+    graphs = {name: captured(lambda arm=arm: layers(arm)) for name, arm in arms.items()}
     replays = {name: math.ceil(SPAN / min(clock(graph, 3) for _ in range(3)))
                for name, graph in graphs.items()}
     samples: dict[str, list[float]] = {name: [] for name in arms}

@@ -16,7 +16,7 @@ the work on a strand.
   tree: a chain, a strand or several strands. No choice changes a bit, and the defaults follow from the
   size of a launch.
 - The verifier also checks tensor cores and the new ways to divide the work. Its check `shared` is now
-  called `divided`.
+  called `divided`. It has one more geometry, with long strands of long keys in 16 bits.
 
 ### Changed
 
@@ -26,6 +26,9 @@ the work on a strand.
 - `fold_mlx` and `fold_cuda` return a partial result that has only one part as it is.
 - `localize_cuda` takes rows of up to 8192 tokens in one launch if a batch has at most 16 rows. The
   limit was 4096, and still is for larger batches.
+- `localize_mlx` is faster for long rows: with 32 strands on one rank, a row of 8192 tokens takes 39 %
+  less time on an M5 Max. Where a lane used to need too much code, it now takes four tokens at a time.
+  From the M3 on, rows of more than 8192 tokens also get 16 SIMD groups.
 - In the cost benchmarks every layer reads a cache of its own, as in a model. In 3.x all layers read
   the same one. Part of it stayed in the GPU's own cache, which made the times too short, for SILKern
   and for what it is compared with. So the times of 3.x and 4.0.0 cannot be compared.

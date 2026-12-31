@@ -2,8 +2,8 @@
 
     python tools/render_tables.py
 
-Only numbers change. A document must have the words of every passage below, and
-``tests/test_docs.py`` fails when it has other numbers.
+Only numbers change, so every function below also asserts what its words claim. A document must
+have these words, and ``tests/test_docs.py`` fails when it has other numbers.
 """
 
 from __future__ import annotations
@@ -45,20 +45,23 @@ def layer_table() -> str:
 
 
 def _span(ratios: Sequence[float]) -> str:
-    assert min(ratios) > 1, "SILKern is slower somewhere, so the sentence is wrong"
+    assert min(ratios) > 1, "SILKern is not faster everywhere"
     return f"{min(ratios):.1f} to {max(ratios):.1f} times"
 
 
 def _more(ratios: Sequence[float]) -> int:
     """The largest of these ratios, as per cent above one, rounded up."""
+    assert max(ratios) > 1, "nothing takes longer"
     return math.ceil(100 * (max(ratios) - 1))
 
 
-def setting() -> str:
-    """What every layer of the cost records has in common."""
-    ((width, cached),) = {(row["width"], row["cached"])
-                          for device in DEVICES for row in record(f"cost-{device}")["layer"]}
-    return f"Every query selects {width} of the {cached} tokens in its cache"
+def setting() -> list[str]:
+    """What the layers of the cost records have in common, and the type of the cache on each device."""
+    rows = {device: record(f"cost-{device}")["layer"] for device in DEVICES}
+    ((width, cached),) = {(row["width"], row["cached"]) for device in DEVICES for row in rows[device]}
+    (apple,), (nvidia,) = ({row["dtype"] for row in rows[device]} for device in DEVICES)
+    return [f"Every query selects {width} of the {cached} tokens in its cache",
+            f"They are in {apple} on the M5 Max and in {nvidia} on the L4"]
 
 
 def spread() -> str:
@@ -84,6 +87,7 @@ def narrowed() -> str:
     for device in DEVICES:
         model, queries, us = max(
             layers(device), key=lambda row: row[2]["gather"] / row[2]["gather_by_group"])
+        assert us["gather_by_group"] < us["gather"], "nothing is gained"
         where.add((model, queries))
         leads.append(f"from {us['gather'] / us['shown']:.1f} to {us['gather_by_group'] / us['shown']:.1f}")
     ((model, queries),) = where
@@ -102,37 +106,32 @@ def latent() -> str:
     """What gathering takes of SILKern's time if 128 heads share one key."""
     apple, nvidia = (layers(device, "latent")[-1] for device in DEVICES)
     shares = [round(100 * us["gather_by_group"] / us["shown"]) for _, _, us in (apple, nvidia)]
+    assert min(shares) < 100, "gathering is faster nowhere"
     return (f"With {apple[0]} and {apple[1]} queries, that takes {shares[0]} % of SILKern's time on the "
             f"M5 Max and {shares[1]} % on the L4")
-
-
-def changed() -> str:
-    """How many generations change if every rank has one sum: the fewest of all numbers of ranks."""
-    decoded = record("decode-qwen3-1.7b")
-    kept = max(arm["identical_after_step"][-1] for name, arm in decoded["arms"].items()
-               if name.startswith("per-rank/") and name != "per-rank/1")
-    return (f"With one sum per rank, at least {decoded['requests'] - kept} of the {decoded['requests']} "
-            f"generations change within {decoded['steps']} tokens. With SILKern none does")
-
-
-def step() -> str:
-    """What the strands add to a decoding step."""
-    arms = record("decode-qwen3-1.7b")["arms"]
-    ratios = [arms[f"strands/{ranks}"]["fastest_step_s"] / arms[f"per-rank/{ranks}"]["fastest_step_s"]
-              for ranks in (1, 2, 4, 8)]
-    return f"the fastest decoding step takes at most {_more(ratios)} % longer"
 
 
 def quotes() -> dict[str, list[str]]:
     """The passages that each document takes from the records."""
     decoded = record("decode-qwen3-1.7b")
+    requests, steps, arms = decoded["requests"], decoded["steps"], decoded["arms"]
+    assert all(arms[f"strands/{ranks}"]["identical_after_step"] == [requests] * steps
+               for ranks in (1, 2, 4, 8)), "SILKern's text depends on the number of ranks"
+    same = max(arms[f"per-rank/{ranks}"]["identical_after_step"][-1] for ranks in (2, 4, 8))
+    step = _more([arms[f"strands/{ranks}"]["fastest_step_s"] / arms[f"per-rank/{ranks}"]["fastest_step_s"]
+                  for ranks in (1, 2, 4, 8)])
+    text = [f"With one sum per rank, at least {requests - same} of the {requests} generations change "
+            f"within {steps} tokens. With SILKern none does",
+            f"SILKern stays at {requests} of {requests} on 2, 4 and 8 ranks"]
     return {
-        "README.md": [f"Qwen3-1.7B answers {decoded['requests']} math problems", changed()],
+        "README.md": [f"Qwen3-1.7B answers {requests} math problems", *text],
         "docs/report.md": [
-            f"Qwen3-1.7B answers {decoded['requests']} problems from MATH-500",
-            f"attends only to the {decoded['width']} tokens with the largest attention logits",
-            changed(), step(), setting(), layer_table(), spread(), own_arithmetic(), narrowed(),
-            closest(), latent()],
+            f"Qwen3-1.7B answers {requests} problems from MATH-500",
+            f"attends only to the {decoded['width']} tokens with the largest attention logits", *text,
+            f"the fastest decoding step takes at most {step} % longer",
+            *setting(), layer_table(), spread(), own_arithmetic(), narrowed(), closest(), latent()],
+        "evidence/README.md": [
+            f"--steps {steps} --output FILE", f"of which the first {requests} are used"],
     }
 
 

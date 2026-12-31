@@ -93,10 +93,9 @@ for (uint pass = 0; pass < CHAINS; ++pass) {
         UNROLL for (uint h = 0; h < SHARED; ++h) weight[h] = fma(weight[h], old[h], added[h]);
     }
 
-    UNROLL for (uint h = 0; h < SHARED; ++h) {
-        largest[h] = simd_shuffle(peak, ushort(h * COPIES));
-        if (CHAINS == 1) continue;
-        if (pass == 0) {
+    UNROLL for (uint h = 0; h < SHARED; ++h) largest[h] = simd_shuffle(peak, ushort(h * COPIES));
+    if (CHAINS == 2) UNROLL for (uint h = 0; h < SHARED; ++h) {
+        if (pass == 0) {  // Keep the first chain until the second one is done.
             UNROLL for (uint c = 0; c < VALUES; ++c) first_total[h][c] = total[h][c];
             first_weight[h] = weight[h];
             first_largest[h] = largest[h];

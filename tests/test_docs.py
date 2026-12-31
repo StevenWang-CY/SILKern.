@@ -95,10 +95,14 @@ def test_the_documents_quote_the_records() -> None:
     for name, passages in quotes().items():
         text = (ROOT / name).read_text()
         assert filled(text, passages) == text, f"run tools/render_tables.py, which updates {name}"
-    decoded = record("decode-qwen3-1.7b")
-    for ranks in (1, 2, 4, 8):  # "With SILKern none does."
-        same = decoded["arms"][f"strands/{ranks}"]["identical_after_step"]
-        assert same == [decoded["requests"]] * decoded["steps"]
+
+
+def test_a_document_keeps_its_words_and_has_to_have_them() -> None:
+    text = "It is 1.2 to … times as\nfast on 4. Then more."
+    assert filled(text, ["It is 1.5 to 3 times as fast on 8"]) == (
+        "It is 1.5 to 3 times as\nfast on 8. Then more.")
+    with pytest.raises(ValueError, match="must say once: It was 7 times"):
+        filled(text, ["It was 7 times"])
 
 
 def test_every_device_that_the_report_names_passed() -> None:

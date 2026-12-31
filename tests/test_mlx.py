@@ -18,6 +18,7 @@ from silkern import (
     localize_mlx,
     localize_reference,
 )
+from silkern.mlx import _divide
 
 pytestmark = pytest.mark.mlx
 mx = pytest.importorskip("mlx.core")
@@ -143,41 +144,56 @@ def test_how_the_work_is_divided_changes_nothing_else(monkeypatch, change) -> No
     assert mx.array_equal(default, other).item()
 
 
-@metal
+def _divided(monkeypatch, *launch, gpu=(17, "s"), channels=128, **decided) -> tuple[int, int, int]:
+    """Parts, heads that share, and chains, on a Max unless another GPU is named."""
+    monkeypatch.setattr(silkern.mlx, "_architecture", lambda: gpu)
+    return _divide(*launch, wide=2 * channels > 512, message=4 * channels + 8, **decided)
+
+
 def test_a_launch_is_divided_by_its_size(monkeypatch) -> None:
     """On a Max, a launch wants 512 SIMD groups. A small one takes the two chains of a strand apart
     and then shares less; a wide one never keeps two chains or four heads in one SIMD group."""
-    seen = []
-    kernel = silkern.mlx._kernel("attend")
-    monkeypatch.setattr(silkern.mlx, "_architecture", lambda: (17, "s"))
+    assert [_divided(monkeypatch, 1, *launch) for launch in (
+        (96, 32), (64, 32), (32, 32), (8, 32), (3, 32), (384, 8), (256, 8), (64, 8), (1, 4))] == [
+        (8, 4, 2), (4, 4, 2), (4, 4, 1), (4, 2, 1), (4, 1, 1), (4, 4, 2), (1, 4, 2), (1, 2, 1),
+        (1, 1, 1)]
+    assert [_divided(monkeypatch, 1, *launch, channels=512) for launch in ((128, 32), (4, 4))] == [
+        (8, 2, 1), (1, 1, 1)]
 
-    def launch(**options):
-        template = dict(options["template"])
-        partial = kernel(**options)
-        seen.append((template["SHARED"], template["CHAINS"], len(partial[1])))
-        return partial
 
-    monkeypatch.setattr(silkern.mlx, "_kernel", lambda name: launch)
-    for heads, strands, channels in (
-        (128, 32, 32), (64, 32, 32), (32, 32, 32), (8, 32, 32), (3, 32, 32), (64, 8, 32), (1, 4, 32),
-        (128, 32, 512), (4, 4, 512),
-    ):
-        cache, slots = mx.ones((8, 1, channels)), mx.array([[0]])
-        counts = mx.ones((1, strands), dtype=mx.int32)
-        attend_mlx(mx.ones((1, heads, channels)), cache, cache, slots, counts)
-    assert seen == [
-        (4, 2, 8), (4, 2, 4), (4, 1, 4), (2, 1, 4), (1, 1, 4), (2, 1, 1), (1, 1, 1), (2, 1, 8), (1, 1, 1)]
+@pytest.mark.parametrize("gpu", [(17, "s"), (13, "s"), (14, "g"), (0, "")], ids=str)
+@pytest.mark.parametrize("channels", [32, 128, 512, 1024, 2048, 8160])
+def test_parts_that_one_batch_accepts_suit_every_batch(monkeypatch, gpu, channels) -> None:
+    """Few parts need SIMD groups that take both chains of a strand."""
+    def accepted(blocks: int, parts: int) -> bool:
+        try:
+            divided, shared, chains = _divided(
+                monkeypatch, blocks, 4, 32, gpu=gpu, channels=channels, parts=parts)
+        except SilkernError:
+            return False
+        units = 64 // chains // divided
+        assert units <= (16 if gpu[0] >= 15 else 8)
+        assert max(1, units // 2) * shared * (4 * channels + 8) <= 32768
+        return divided == parts
+
+    for parts in (1, 2, 4, 8, 16, 32):
+        assert len({accepted(blocks, parts) for blocks in (1, 2, 8, 64, 512)}) == 1
+    assert accepted(1, 4) is (channels <= 1024) and accepted(1, 32)
 
 
 @metal
+@pytest.mark.parametrize("width", [2048, 3000, 5000, 6000, 16384])
 @pytest.mark.parametrize("groups", [8, 16])
-def test_a_row_is_shared_by_eight_or_sixteen_simd_groups(monkeypatch, groups) -> None:
-    """Before the M3, registers can limit a kernel to fewer than the threads of sixteen."""
+def test_a_row_is_shared_by_eight_or_sixteen_simd_groups(monkeypatch, groups, width) -> None:
+    """Before the M3, registers can limit a kernel to fewer than the threads of sixteen.
+
+    A lane takes the tokens of a short row in one step, and those of a long one in several.
+    """
     if groups == 16 and not silkern.mlx._large_threadgroups():
         pytest.skip("this GPU gets eight")
     monkeypatch.setattr(silkern.mlx, "_large_threadgroups", lambda: groups == 16)
     table = mx.random.permutation(64, key=mx.random.key(5)).reshape(2, -1).astype(mx.int32)
-    tokens = mx.random.randint(-5, 2048, (2, 3000), key=mx.random.key(6))
+    tokens = mx.random.randint(-5, 2048, (2, width), key=mx.random.key(6))
     geometry = dict(block_size=64, dcp_size=2, dcp_rank=1, strands=32)
     slots, counts = localize_mlx(mx.array([1, 0]), table, tokens, **geometry, stream=mx.gpu)
     assert (slots.tolist(), counts.tolist()) == localize_reference(
@@ -192,8 +208,10 @@ def test_wide_values_get_the_parts_they_need() -> None:
                                  dcp_size=1, dcp_rank=0, strands=32)
     inputs = cache[:1], cache, cache, slots, counts
     assert mx.array_equal(combine_mlx([attend_mlx(*inputs, scale=0.0)]), cache[:1]).item()
-    assert attend_mlx(*inputs, parts=pytest.importorskip("numpy").int64(16)).peak.shape == (16, 1, 1)
-    for parts, message in ((4, "from 16 to 32"), (24, "power of two"), (4.0, "integer")):
+    decided = {name: pytest.importorskip("numpy").int64(n)
+               for name, n in dict(parts=16, shared=1, chains=1).items()}
+    assert mx.array_equal(combine_mlx(attend_mlx(*inputs, scale=0.0, **decided)), cache[:1]).item()
+    for parts, message in ((4, "from 8 to 32"), (24, "power of two"), (4.0, "integer")):
         with pytest.raises(SilkernError, match=message):
             attend_mlx(*inputs, parts=parts)
     wide = mx.ones((8, 1, 8192))
@@ -235,6 +253,7 @@ def test_malformed_selections_are_refused(index, replacement) -> None:
     dict(keys=mx.zeros((8, 1, 64))), dict(values=mx.zeros((9, 1, 32))),
     dict(values=mx.zeros((8, 1, 32), dtype=mx.float16)), dict(slots=mx.zeros((1, 4))),
     dict(counts=mx.zeros((2,), dtype=mx.int32)), dict(parts=2), dict(parts=0), dict(shared=3),
+    dict(chains=3),
 ])
 def test_malformed_attention_inputs_are_refused(change) -> None:
     good = dict(
@@ -254,6 +273,8 @@ def test_malformed_partials_are_refused() -> None:
                 good._replace(weight=values), Partial(values[:1], weight[:1], weight[:1])):
         with pytest.raises(SilkernError):
             combine_mlx([good, bad])
+    with pytest.raises(SilkernError):
+        fold_mlx(Partial([[1.0]], [1.0], [0.0]))
 
 
 def test_attention_on_a_cpu_stream_points_to_the_reference() -> None:

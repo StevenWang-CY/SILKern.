@@ -45,8 +45,9 @@ class Partial(NamedTuple):
 
     The leading axis of each field holds ``parts`` subtrees that are still to be
     folded together. Part ``p`` covers every segment ``s`` of the localized rows with
-    ``s % parts == p``. A field gathered from several ranks holds them on that axis, one
-    folded part each, in rank order.
+    ``s % parts == p``. If there are more parts than segments, every part is a chain, and
+    part ``p`` belongs to segment ``p % segments``. A field gathered from several ranks
+    holds them on that axis, one folded part each, in rank order.
     """
 
     #: Weighted values, ``(parts, batch, heads, value_dim)``.

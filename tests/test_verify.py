@@ -13,7 +13,8 @@ from silkern.cuda import FEW_ROWS
 from silkern.reference import Partial
 from silkern.verify import MATRIX, Backend, Cell
 
-CELLS = (Cell(width=90, strands=8), next(c for c in MATRIX if c.heads // c.groups == 8))
+CELLS = (Cell(width=90, strands=8), next(c for c in MATRIX if c.heads // c.groups == 8),
+         next(c for c in MATRIX if c.width > 40 and c.key_dim == 256))
 
 
 class Shuffled(Backend):
@@ -110,6 +111,23 @@ class ManyHeads(Backend):
         return partial._replace(weight=[[[2 * w for w in row] for row in part] for part in partial.weight])
 
 
+class ForgetsWhatFollows(Backend):
+    """Drops all but 32 tokens of a strand, two chains of sixteen, if its keys are long."""
+
+    def attend(self, queries, keys, values, slots, counts, **options):
+        if len(keys[0][0]) < 256:
+            return super().attend(queries, keys, values, slots, counts, **options)
+        rows = []
+        for row, lengths in zip(slots, counts, strict=True):
+            start, kept = 0, []
+            for length in lengths:
+                kept += row[start : start + min(length, 32)]
+                start += length
+            rows.append(kept + [-1] * (len(row) - len(kept)))
+        few = [[min(length, 32) for length in lengths] for lengths in counts]
+        return super().attend(queries, keys, values, rows, few, **options)
+
+
 class FourAtOnce(Backend):
     """Goes wrong only when a program reduces four heads, which no launch of this size does by itself."""
 
@@ -161,6 +179,7 @@ class FarOff(TensorCores):
     (Unsettled, {"attention"}),
     (HeavyTail, {"attention"}),
     (ManyHeads, {"attention"}),
+    (ForgetsWhatFollows, {"attention"}),
     (FourAtOnce, {"divided"}),
     (TensorCores, set()),
     (RanksShow, {"tensor_cores"}),

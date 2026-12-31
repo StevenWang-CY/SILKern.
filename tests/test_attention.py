@@ -95,9 +95,10 @@ def test_a_dominant_logit_silences_the_rest_without_nan(attending) -> None:
     assert _same(attending.tolist(output), [[values[17][0]]])
 
 
-@pytest.mark.parametrize("tokens", [range(24), range(8, 16)], ids=["among others", "alone"])
+@pytest.mark.parametrize("tokens, strands", [(range(24), 8), (range(8, 16), 8), (range(24), 1)],
+                         ids=["among others", "alone", "in the second chain"])
 @pytest.mark.parametrize("where", ["key", "value"])
-def test_nan_in_a_selected_token_reaches_the_output(attending, where, tokens) -> None:
+def test_nan_in_a_selected_token_reaches_the_output(attending, where, tokens, strands) -> None:
     """A cache slot that was never written must not vanish, even as its strand's only token."""
     size, dim = 24, 32
     good = [[[1.0] * dim] for _ in range(size)]
@@ -105,7 +106,7 @@ def test_nan_in_a_selected_token_reaches_the_output(attending, where, tokens) ->
     keys, values = (bad, good) if where == "key" else (good, bad)
     slots, counts = attending.localize(
         *(attending.array(x) for x in ([0], [[0, 1, 2]], [list(tokens)])),
-        block_size=8, dcp_size=1, dcp_rank=0, strands=8)
+        block_size=8, dcp_size=1, dcp_rank=0, strands=strands)
     output = attending.combine([attending.attend(
         *(attending.array(x, "float32") for x in ([good[0]], keys, values)), slots, counts)])
     assert all(math.isnan(v) for v in attending.tolist(output)[0][0])
@@ -168,7 +169,7 @@ def test_counts_that_localize_never_returns_are_refused(attending, segments) -> 
 def test_every_strand_has_the_bits_of_the_reference(attending, cell) -> None:
     """And so has their fold. In the output, a difference could have been rounded away."""
     fixture = Fixture(cell, 9)
-    options = {"parts": cell.strands} if attending.name == "metal" else {}
+    options = {} if attending.name == "reference" else {"parts": cell.strands}
     (strands,), (right,) = _attend(attending, fixture, 1, **options), _attend(Backend(), fixture, 1)
     for pair in (strands, right), (attending.fold(strands), Backend().fold(right)):
         for ours, want in zip(*pair, strict=True):

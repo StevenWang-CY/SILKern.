@@ -74,7 +74,8 @@ if mx.metal.is_available():
 
 - Results are lazy, like every MLX array. A whole decode step can stay one graph.
 - `parts=`, `shared=` and `chains=` say how the work is divided between GPU cores. The defaults follow
-  from the shapes and the number of queries, and no choice changes a bit.
+  from the shapes and the number of queries, and no choice changes a bit. A batch of another size can
+  compile another kernel. Pass all three to keep to one.
 - `localize_mlx` runs a Metal kernel on a GPU stream and MLX's own operations on a CPU
   stream. Attention needs Metal.
 - Pass the whole cache. MLX copies a slice whose rows are not contiguous before a kernel can read
@@ -144,19 +145,24 @@ graph.replay()
   `cache.transpose(0, 1)` of a cache that stores heads before tokens, or `latent[..., :512]`.
 - `parts=` and `shared=` say how many programs a row gets and how many heads that read the same keys
   a program takes. The defaults follow from the shapes and the number of queries, and no choice changes
-  a bit. If `out` is given, it has room for some number of parts, and that is the default. A batch of
-  another size can compile another kernel, so warm up with every size, or pass both to keep to one.
+  a bit. If `out` is given, it has room for some number of parts, and that is the default.
+- A batch of another size can compile another kernel, so warm up with every size. Or pass `parts=` and
+  `shared=`, which keep `attend_cuda` to one kernel. `localize_cuda` then still has two, one for up to 16
+  rows and one for more.
 - Rows wider than 4096 are localized in tiles, or wider than 8192 if a batch has at most 16. Pass
   `workspace=`, sized by `silkern.cuda.workspace_shape`, to keep that free of allocation too.
 
 ### Tensor cores
 
 `attend_cuda(..., tensor_cores=True)` takes logits and weighted sums from matrix products. The cache
-has to be in float16 or bfloat16, and bfloat16 needs compute capability 8.0 to be fast. The strands and
+has to be in float16, or in bfloat16 on GPUs of compute capability 8.0 or later. The strands and
 their tree stay the same, so the output still has the same bits on every number of ranks, however the
 work is divided. But NVIDIA does not document how tensor cores round, so these bits are not the
 reference's, and GPUs of another kind may return others. Use it if all ranks have the same GPUs, and
 the default if different GPUs have to agree. `silkern-verify` checks both on your device.
+
+Queries and weights are rounded to the type of the cache. In float16 a query beyond 65504 would become
+infinite. A program takes up to sixteen heads that read the same keys, whatever `shared=` says.
 
 ## Several ranks
 
@@ -220,7 +226,7 @@ silkern-verify-mlx --require-device   # Apple silicon
 silkern-verify --require-device       # NVIDIA
 ```
 
-Each compares its backend with the Python reference, bit for bit, on twelve geometries at up to 32
+Each compares its backend with the Python reference, bit for bit, on thirteen geometries at up to 32
 ranks. Exit status 0 means every cell passed, 1 that one failed, and 3 that `--require-device`
 found no backend.
 

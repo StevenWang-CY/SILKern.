@@ -25,6 +25,14 @@ def integer(name: str, value: object, low: int = 1, high: int = INT32_MAX) -> in
     return value
 
 
+def one_of(name: str, value: object, allowed: tuple[int, ...]) -> int:
+    """``value`` as a Python int, if it is one of those that are ``allowed``."""
+    value = integer(name, value, low=-INT32_MAX)
+    if value not in allowed:
+        raise SilkernError(f"{name} must be {', '.join(map(str, allowed[:-1]))} or {allowed[-1]}")
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class Geometry:
     """One rank's view of a paged KV cache that ``dcp_size`` ranks share.

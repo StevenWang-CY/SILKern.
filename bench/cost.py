@@ -8,9 +8,10 @@ from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 BLOCK_SIZE, TOKENS, WIDTH = 64, 32768, 2048  # tokens in a block, in a query's cache, and selected
-#: Every layer of a model reads a cache of its own. Before a benchmark reads one again, it reads this
-#: many bytes of others, so that the GPU's own cache, 48 MB on an L4, no longer holds it.
-FAR = 192_000_000
+#: Every layer of a model reads a cache of its own. The layers of a benchmark read this many bytes
+#: together, or there are ``MOST`` of them. At least 96 MB of others are then read before a cache is
+#: read again, so the GPU's own cache, 48 MB on an L4, no longer holds it.
+FAR, MOST = 192_000_000, 24
 
 
 class Shape(NamedTuple):
@@ -28,7 +29,7 @@ class Shape(NamedTuple):
     def caches(self, batch: int) -> int:
         """How many caches the layers of a benchmark read in turn."""
         read = batch * WIDTH * self.groups * (self.key_dim + self.value_dim) * 2  # bytes, in 16 bits
-        return min(24, math.ceil(FAR / read))
+        return min(MOST, math.ceil(FAR / read))
 
 
 SHAPES = (

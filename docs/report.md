@@ -53,8 +53,8 @@ groups in turn [[5]](#references).
 **Units of work.** Any node of the tree can be a unit of work, and no such choice changes a bit. The
 tree goes on below the strands: no number of ranks cuts a strand, so its inner order is free. Its tokens
 go to two chains in turn, eight at a time, and the chains are merged like two strands. In a small launch
-every chain is a unit of its own, which keeps more of the GPU busy. In a large one a unit can be a whole
-strand or two, and several heads share what it reads.
+every chain is a unit of its own, which keeps more of the GPU busy. In a large one a unit can be two whole
+strands.
 
 **Arithmetic.** The same tree gives the same bits only if every node computes the same function on
 every device. All arithmetic is float32 add, multiply, fused multiply-add and divide, rounded to
@@ -66,10 +66,11 @@ fused multiply-adds, because math libraries differ between devices. A
 correct when it returns the same bits.
 
 **Tensor cores.** GPUs of one kind compute the same function anyway, so the tree is all they need. With
-`tensor_cores=True`, logits and weighted values come from matrix products on the tensor cores of an
-NVIDIA GPU, all of one shape, with queries and weights in the 16 bits of the cache. The output has the
-same bits on any number of ranks and for any division of the work. They are not the reference's bits,
-because NVIDIA does not document how tensor cores round, and GPUs of another kind may return others.
+`tensor_cores=True`, an NVIDIA GPU takes logits and weighted values from matrix products of sixteen heads
+and sixteen tokens, with queries and weights in the 16 bits of the cache. The output has the same bits on
+any number of ranks, however the work is divided. They are not the reference's bits, because NVIDIA does
+not document how tensor cores round, and GPUs of another kind may return others. GPUs before Ampere, such
+as the T4, are faster with SILKern's own arithmetic.
 
 **Communication.** A rank sends one value per channel and two more per head, as many as without
 strands. They are float32, twice the size of a bfloat16 partial result, because rounding them on
@@ -93,18 +94,17 @@ the cache, written to a buffer, read again. A unit of work is a SIMD group on Me
 CUDA. It takes [eight tokens at a time](contract.md#attend) and scales them against a running maximum,
 so one pass is enough. Heads that share keys and values share the reads too, up to four at a time on
 Metal and up to eight on CUDA. More would not fit in registers. In a launch that is too small to fill
-the GPU, fewer heads share, because each of them is then done sooner. A matrix product on tensor cores
-takes sixteen tokens and sixteen heads.
+the GPU, fewer heads share, because each of them is then done sooner.
 
 A logit is the sum of 32 runs of channels, one in each lane. On Metal, up to 32 logits fold at once:
-when two lanes meet, each of them goes on with half of the logits, and every lane ends up with one. For
-32 logits that takes 31 exchanges between lanes, where 32 folds of their own would take 160.
+when two lanes meet, each of them goes on with half of the logits. That takes 31 exchanges between
+lanes, where 32 separate folds would take 160.
 
 **Combine** folds what the ranks sent and divides by the weight.
 
 ## Results
 
-**Identical bits.** The [conformance suite](../silkern/verify.py) covers twelve geometries, with 1
+**Identical bits.** The [conformance suite](../silkern/verify.py) covers thirteen geometries, with 1
 to 16384 selected tokens, three data types and up to 32 ranks, each with block tables of its own.
 Every slot that holds no token is NaN, so a wrong address cannot pass. An Apple M5 Max, an NVIDIA T4
 and an NVIDIA L4 return the reference's bits in every case, however the work is divided. With tensor
@@ -153,11 +153,10 @@ Microseconds per layer, gathering first → SILKern. The last column is SILKern 
 | Llama-3.3-70B | 8 | … → … | … → … | … |
 
 Every layer reads a cache of its own, as in a model, so keys and values come from memory and not from the
-GPU's own cache. The caches are in float16 on the M5 Max and in bfloat16 on the L4, each on one rank. On
-Apple silicon a time is what one more layer adds to a sequence of them, because a single synchronized
-call mostly measures the round trip to the GPU. On CUDA it is the share of one layer in a captured graph.
-The table has the median, and half of the evaluations lie within … % of it on the M5 Max and within … %
-on the L4.
+GPU's own cache. They are in float16 on the M5 Max and in bfloat16 on the L4, all on one rank. A time is
+what one more layer adds to a sequence of them on Apple silicon, and a layer's share of a captured graph
+on CUDA. The table has the median, and half of the evaluations lie within … % of it on the M5 Max and
+within … % on the L4.
 
 On the L4, SILKern's own arithmetic takes up to … % longer than tensor cores, and is … to … times as fast
 as gathering first. It returns the bits of an Apple GPU.

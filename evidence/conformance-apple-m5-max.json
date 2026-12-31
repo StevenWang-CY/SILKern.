@@ -173,6 +173,27 @@
     {
       "backend": "mlx-cpu",
       "geometry": {
+        "width": 300,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 4,
+        "batch": 2,
+        "heads": 8,
+        "groups": 1,
+        "key_dim": 256,
+        "value_dim": 256,
+        "dtype": "bfloat16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "repeat": true
+      },
+      "error": null
+    },
+    {
+      "backend": "mlx-cpu",
+      "geometry": {
         "width": 513,
         "block_size": 64,
         "interleave": 1,
@@ -449,6 +470,32 @@
         "key_dim": 32,
         "value_dim": 32,
         "dtype": "float16",
+        "max_ranks": null
+      },
+      "checks": {
+        "localize": true,
+        "attention": true,
+        "degrees": true,
+        "folded": true,
+        "divided": true,
+        "batch": true,
+        "repeat": true
+      },
+      "error": null
+    },
+    {
+      "backend": "metal",
+      "geometry": {
+        "width": 300,
+        "block_size": 16,
+        "interleave": 1,
+        "strands": 4,
+        "batch": 2,
+        "heads": 8,
+        "groups": 1,
+        "key_dim": 256,
+        "value_dim": 256,
+        "dtype": "bfloat16",
         "max_ranks": null
       },
       "checks": {

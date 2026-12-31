@@ -14,7 +14,7 @@ from importlib.resources import files
 from typing import TYPE_CHECKING, Any
 
 from silkern.errors import SilkernError
-from silkern.geometry import INT32_MAX, MAX_ROW_WIDTH, Geometry, integer
+from silkern.geometry import INT32_MAX, MAX_ROW_WIDTH, Geometry, integer, one_of
 from silkern.reference import CHAINS, Partial, check_attention
 
 if TYPE_CHECKING:
@@ -201,12 +201,16 @@ def localize_mlx(
         mx.view(x, mx.int32, stream=target) for x in (req_ids, block_table, tokens))
     if metal:
         # The SIMD groups that share a row. A short one leaves half of sixteen idle.
-        groups = 16 if 256 < width <= 8192 and _large_threadgroups() else 8
+        groups = 16 if width > 256 and _large_threadgroups() else 8
         threads = 32 * groups
+        items = math.ceil(width / threads)
+        # A lane takes its tokens at once, unless that is so much code that fetching it costs more
+        # than running it. The code for a token grows with the bits of a segment.
+        step = 4 if items * (geometry.segments.bit_length() + 4) > 90 else items
         slots, counts = _kernel("localize")(
             # The rank is data, so all ranks share one kernel. Dividing by a constant is faster.
             inputs=[req_ids, block_table, tokens, mx.array(geometry.dcp_rank)],
-            template=[("ITEMS", math.ceil(width / threads)), ("GROUPS", groups),
+            template=[("ITEMS", items), ("STEP", step), ("GROUPS", groups),
                       ("SEGMENTS", geometry.segments), ("BLOCK_SIZE", geometry.block_size),
                       ("RANKS", geometry.dcp_size), ("INTERLEAVE", geometry.dcp_interleave),
                       ("SPLIT", geometry.split)],
@@ -224,6 +228,57 @@ def _require_metal(mx: Any, stream: StreamLike | None) -> Any:
     if not metal:
         raise SilkernError("attention needs a Metal GPU stream; use attend_reference elsewhere")
     return target
+
+
+def _divide(
+    blocks: int, members: int, segments: int, *, wide: bool, message: int,
+    parts: int | None = None, shared: int | None = None, chains: int | None = None,
+) -> tuple[int, int, int]:
+    """Into how many parts to divide a row, how many heads to give to a threadgroup, and how many
+    chains of a strand to a SIMD group.
+
+    A launch has ``blocks`` groups of ``members`` heads that read the same keys, and a SIMD group
+    hands ``message`` bytes to another for each head. The more work a SIMD group gets, the more of it
+    is shared, but no core should wait for work. What the caller has decided stays as it is.
+    """
+    busy = _BUSY.get(_architecture()[1], _BUSY_ELSEWHERE)
+    meeting = _LARGE_MEETING if _large_threadgroups() else _MEETING
+
+    def launched(shared: int, chains: int) -> int:
+        """The SIMD groups of the launch."""
+        return blocks * math.ceil(members / shared) * segments * CHAINS // chains
+
+    def least(chains: int) -> int:
+        """The fewest parts for which the SIMD groups of a part can meet in one threadgroup."""
+        units = segments * CHAINS // chains
+        parts = max(1, units // meeting)
+        while units // parts // 2 * message > _THREADGROUP_BYTES:
+            parts *= 2
+        return parts
+
+    together = shared or (2 if wide else 4)
+    while together > members:
+        together //= 2
+    if chains is None:  # Few parts can need SIMD groups that take both chains.
+        apart = wide or launched(together, CHAINS) < busy
+        chains = 1 if apart and (parts is None or parts >= least(1)) else CHAINS
+    if shared is None:
+        while together > 1 and launched(together, chains) < (
+            busy if together > 2 or wide else busy // 2
+        ):
+            together //= 2
+    if parts is None:
+        # A few strands meet in one place and need no fold. In a large launch, small parts spread
+        # better over the cores, and none of them waits for the fold.
+        large = wide or 2 * launched(together, chains) >= 3 * busy
+        parts = 1 if segments <= (4 if large else 8) else 8 if large and segments > 16 else 4
+        parts = max(parts, least(chains))
+    elif not least(chains) <= parts <= segments or parts & (parts - 1):
+        raise SilkernError(f"parts must be a power of two from {least(chains)} to {segments}")
+    meetings = max(1, segments * CHAINS // chains // parts // 2)
+    while meetings * together * message > _THREADGROUP_BYTES:
+        together //= 2
+    return parts, together, chains
 
 
 def attend_mlx(
@@ -271,44 +326,18 @@ def attend_mlx(
     message = 4 * value_dim + 8  # what one SIMD group hands to another for one head, in bytes
     if message > _THREADGROUP_BYTES:
         raise SilkernError("value_dim must be at most 8160")
-    for name, value, allowed in (("shared", shared, (1, 2, 4)), ("chains", chains, (1, 2))):
-        if value is not None and integer(name, value) not in allowed:
-            raise SilkernError(f"{name} must be {', '.join(map(str, allowed[:-1]))} or {allowed[-1]}")
-    members, busy = heads // groups, _BUSY.get(_architecture()[1], _BUSY_ELSEWHERE)
-
-    def launched(shared: int, chains: int) -> int:
-        """The SIMD groups of a launch."""
-        return batch * groups * math.ceil(members / shared) * segments * CHAINS // chains
-
-    wide = key_dim + value_dim > _NARROW
-    at_once = shared or (2 if wide else 4)
-    while at_once > members:
-        at_once //= 2
-    if chains is None:
-        chains = 1 if wide or launched(at_once, 2) < busy else 2
-    if shared is None:
-        while at_once > 1 and launched(at_once, chains) < (busy if at_once > 2 or wide else busy // 2):
-            at_once //= 2
+    parts, shared, chains = _divide(
+        batch * groups, heads // groups, segments, wide=key_dim + value_dim > _NARROW, message=message,
+        parts=None if parts is None else integer("parts", parts),
+        shared=None if shared is None else one_of("shared", shared, (1, 2, 4)),
+        chains=None if chains is None else one_of("chains", chains, (1, 2)))
     units = segments * CHAINS // chains
-    least = max(1, units // (_LARGE_MEETING if _large_threadgroups() else _MEETING))
-    while units // least // 2 * message > _THREADGROUP_BYTES:
-        least *= 2
-    if parts is None:  # A few strands meet in one place and need no fold. In a large launch no one waits.
-        parts = 1 if segments <= (4 if wide else 8) else 4
-        if segments > 16 and (wide or launched(at_once, chains) >= 2 * busy):
-            parts = 8
-        parts = max(parts, least)
-    elif not least <= (parts := integer("parts", parts)) <= segments or parts & (parts - 1):
-        raise SilkernError(f"parts must be a power of two from {least} to {segments}")
-    meetings = max(1, units // parts // 2)
-    while meetings * at_once * message > _THREADGROUP_BYTES:
-        at_once //= 2
-    blocks = groups * math.ceil(members / at_once)
+    blocks = groups * math.ceil(heads // groups / shared)
     return Partial(*_kernel("attend")(
         inputs=[queries, keys, values, slots, counts,
                 mx.array(key_dim**-0.5 if scale is None else scale, dtype=mx.float32)],
-        template=[("SHARED", at_once), ("KEY_DIM", key_dim), ("VALUE_DIM", value_dim),
-                  ("CHAINS", chains), ("MEETINGS", meetings),
+        template=[("SHARED", shared), ("KEY_DIM", key_dim), ("VALUE_DIM", value_dim),
+                  ("CHAINS", chains), ("MEETINGS", max(1, units // parts // 2)),
                   ("LARGE", cache_size * groups * max(key_dim, value_dim) > _ADDRESSABLE)],
         grid=(32 * units, blocks, batch), threadgroup=(32 * units // parts, 1, 1),
         output_shapes=[(parts, batch, heads, value_dim), (parts, batch, heads), (parts, batch, heads)],
@@ -335,6 +364,8 @@ def _fold(
     leaves = parts * len(partials)
     if leaves & (leaves - 1):
         raise SilkernError("partials must be a power of two of ranks with equal parts each")
+    if leaves == 1 and not normalize:  # Nothing is left to fold.
+        return list(partials[0])
     # Part p of rank r is leaf p * ranks + r, which keeps every rank's strands in one subtree.
     fields = [
         field[0] if len(field) == 1 else mx.stack(field, axis=1, stream=target)
@@ -357,8 +388,6 @@ def fold_mlx(partial: Partial, *, stream: StreamLike | None = None) -> Partial:
 
     A partial result with one part is returned as it is.
     """
-    if isinstance(partial, Partial) and partial.values.shape[0] == 1:
-        return partial
     return Partial(*_fold(partial, normalize=False, stream=stream))
 
 

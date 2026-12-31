@@ -81,7 +81,8 @@ class Cell:
 #: per CUDA program (4096), and the limit. 17 rows are too many to share between CUDA programs.
 #: In one cell four strands share every run of tokens. Between one and nine heads share keys
 #: and values, which have between 32 and 576 channels. Eight share short ones and long ones,
-#: which the kernels load in another order.
+#: which the kernels load in another order. In the cell with the longest strands of those, tensor
+#: cores multiply more than once for a chain, and every kernel rescales what it has summed.
 MATRIX = (
     Cell(width=1, strands=1),
     Cell(width=7, batch=17, heads=4, groups=2, value_dim=64),
@@ -91,6 +92,7 @@ MATRIX = (
     Cell(width=40, heads=8, key_dim=128, value_dim=128, dtype="bfloat16"),
     Cell(width=255, block_size=32, interleave=32, strands=16, heads=3, dtype="bfloat16", max_ranks=4),
     Cell(width=257, block_size=64, interleave=2, heads=8, groups=2, dtype="float16"),
+    Cell(width=300, strands=4, batch=2, heads=8, key_dim=256, value_dim=256, dtype="bfloat16"),
     Cell(width=513, block_size=64, key_dim=128, value_dim=96, dtype="bfloat16"),
     Cell(width=2048, block_size=64, batch=2, key_dim=64, value_dim=64),
     Cell(width=4097, block_size=64, batch=1, heads=1),
@@ -262,7 +264,7 @@ def _same(a: Any, b: Any) -> bool:
 
 def _close(a: Any, b: Any) -> bool:
     if isinstance(a, list):
-        return all(map(_close, a, b))
+        return len(a) == len(b) and all(map(_close, a, b))
     return abs(a - b) <= NEAR
 
 
@@ -436,8 +438,9 @@ class CUDABackend(Backend):
         members, chains = cell.heads // cell.groups, CHAINS * segments
         ways = [dict(shared=n, parts=chains // leaves) for n, leaves in ((1, 8), (2, 4), (4, 2), (8, 1))
                 if n < 2 * members and leaves <= chains]
-        if cell.dtype != "float32":
-            ways += [dict(tensor_cores=True, parts=chains // leaves) for leaves in (1, 8) if leaves <= chains]
+        if getattr(self.torch, cell.dtype) in self.api._product_dtypes(self.torch):
+            ways += [dict(tensor_cores=True, parts=chains // leaves)
+                     for leaves in (1, 2, 4, 8) if leaves <= chains]
         return ways
 
     def localize(self, *arrays, **geometry):
