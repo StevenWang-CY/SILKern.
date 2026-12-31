@@ -158,13 +158,14 @@ graph.replay()
 
 ## GPUs of one kind
 
-By default, every GPU that passes [the check below](#check-your-own-machine) returns the reference's bits.
-If all ranks have the same kind of GPU, they only have to agree with each other, and
-`attend_mlx(..., portable=False)` or `attend_cuda(..., portable=False)` is faster. It takes logits and
-weighted sums from matrix products on the tensor cores of an NVIDIA GPU, and exponentials from an
-instruction of an Apple GPU. The strands and their tree stay the same, so the output still has the same
-bits on every number of ranks, however the work is divided. But no vendor documents how these operations
-round, so other GPUs may return other bits. All ranks have to choose the same.
+By default, every GPU that passes [the check below](#check-your-own-machine) returns the reference's
+bits. If all ranks have the same kind of GPU, they only have to agree with each other, and
+`attend_mlx(..., portable=False)` is faster, and so is `attend_cuda(..., portable=False)` from Ampere
+on. They take logits and weighted sums from matrix products on the tensor cores of an NVIDIA GPU, and
+exponentials from an instruction of an Apple GPU. The strands and their tree stay the same, so the
+output still has the same bits on every number of ranks, however the work is divided. But no vendor
+documents how these operations round, so other GPUs may return other bits. All ranks have to choose the
+same.
 
 ## Several ranks
 

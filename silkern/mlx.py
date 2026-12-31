@@ -265,8 +265,7 @@ def _divide(
         apart = wide or launched(together, CHAINS) < busy
         chains = 1 if apart and (parts is None or parts >= least(1)) else CHAINS
     if shared is None:
-        # Of six heads, four at a time would compute the last one three times over.
-        if together > 2 and 2 * math.ceil(members / 2) <= 3 * math.ceil(members / 4):
+        if members in (5, 6):  # Four at a time would compute the last one three or four times over.
             together = 2
         while together > 1 and launched(together, chains) < (
             busy if together > 2 or wide else busy // 2
@@ -333,6 +332,8 @@ def attend_mlx(
         raise SilkernError("slots and counts must have one row per query")
     check_attention(
         heads=heads, groups=groups, key_dim=key_dim, value_dim=value_dim, segments=segments)
+    if portable not in (True, False):  # None would silently give up the reference's bits.
+        raise SilkernError("portable must be True or False")
     message = 4 * value_dim + 8  # what one SIMD group hands to another for one head, in bytes
     if message > _THREADGROUP_BYTES:
         raise SilkernError("value_dim must be at most 8160")

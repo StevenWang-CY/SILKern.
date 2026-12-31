@@ -1,5 +1,5 @@
-// The arithmetic of silkern/float32.py: no operation may be reordered or approximated,
-// and every multiply-add is written as an fma, so there is nothing left to fuse.
+// The arithmetic of silkern/float32.py: no operation may be reordered or approximated. Every
+// multiply-add is written as an fma, or its product is exact, so there is nothing left to fuse.
 #pragma METAL fp math_mode(safe)
 #pragma METAL fp contract(off)
 
@@ -11,7 +11,7 @@ inline float settle(float x) { return fabs(x) < 7.88860905e-31f ? 0.0f : x; }
 
 constant float LOG2_E = 1.44269504f;
 
-// exp(x) = p * 2^n: returns p, which lies between 0.70 and 1.42, and sets the integer n.
+// exp(x) = p * 2^n: returns p, which lies between 0.68 and 1.46, and sets the integer n.
 inline float split(float x, thread float& n) {
     n = fma(x, LOG2_E, 12582912.0f) - 12582912.0f;
     const float r = fma(n, -1.42860677e-6f, fma(n, -0.693145751953125f, x));

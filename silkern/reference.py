@@ -56,7 +56,8 @@ class Partial(NamedTuple):
     #: Sum of the weights, ``(parts, batch, heads)``.
     weight: Any
     #: The largest logit, as an integer power of two that weights are relative to: ``exp(logit)``
-    #: is within a factor of 2**0.5 of ``2**peak``. ``-inf`` when nothing was selected.
+    #: is within a factor of 2**0.5 of ``2**peak``, or of 2 with ``portable=False``. ``-inf`` when
+    #: nothing was selected.
     peak: Any
 
 

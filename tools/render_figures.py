@@ -98,7 +98,7 @@ def outputs() -> dict[tuple[bool, int], str]:
                         dcp_rank=rank, strands=4 if strands else None))
                 for rank in range(degree)
             ]
-            result[strands, degree] = f"{combine_reference(partials)[0][0][10]:.8f}"
+            result[strands, degree] = f"{combine_reference(partials)[0][0][21]:.8f}"
     assert len({result[False, d] for d in DEGREES}) == 3
     assert len({result[True, d] for d in DEGREES}) == 1
     return result
@@ -256,9 +256,9 @@ def render_system() -> None:
         "two ranks get the same row. On each rank, localize turns the tokens the rank stores into "
         f"slots of its cache, grouped by strand: {found[0]} on rank 0 and {found[1]} on rank 1. "
         "Attend reads keys and values at these slots in place and computes a partial result for "
-        "each strand: the largest logit m, the weighted sum of the values N and the sum of the "
-        "weights Z. The rank folds its partial results into one, and combine joins those of both "
-        "ranks and divides N by Z."
+        "each strand: the weighted sum of the values N, the sum of the weights Z, and the power of "
+        "two m that both are relative to. The rank folds its partial results into one, and combine "
+        "joins those of both ranks and divides N by Z."
     )
     s = Figure(WIDE, 624, title, description, SYSTEM_CSS)
     middle = WIDE / 2

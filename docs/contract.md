@@ -62,12 +62,13 @@ and head `h` reads group `h // (heads / groups)`. Both dimensions are multiples 
 arithmetic is float32.
 
 Each head reduces each strand on its own. The segment's slots are cut into chunks of eight, in
-order, and the chunks go to the strand's two *chains* in turn. Each chain takes its chunks in order:
+order, and the chunks go to the strand's two *chains* in turn. A chain starts with sums of zero and a
+`peak` of minus infinity, and takes its chunks in order:
 
 1. **Logits.** The query is multiplied by `scale`, by default `key_dim ** -0.5`. The channels are
    cut into 32 equal runs; each run is summed with fma from left to right; the 32 sums fold in half.
-2. **Weights.** The exponential of a logit is `p * 2**n`, with an integer `n` and `p` between 0.70 and
-   1.42. `peak` becomes the chain's largest `n` so far, and a token weighs `w = p * 2**(n - peak)`.
+2. **Weights.** The exponential of a logit is `p * 2**n`, with an integer `n` and `p` between 0.68 and
+   1.46. `peak` becomes the chain's largest `n` so far, and a token weighs `w = p * 2**(n - peak)`.
 3. **Sums.** The running values are multiplied by `rescale = 2**(old peak - peak)`. Then each token in
    turn, with value `v`, sets `values = fma(w, v, values)`. The eight weights are added from left to
    right, and `weight = fma(weight, rescale, their sum)`.
@@ -102,15 +103,17 @@ changes the size of a message and nothing else.
 
 ## Arithmetic
 
-Every operation is a float32 add, multiply, fma or divide, rounded to nearest. No product feeds a
-separate addition, so a compiler has nothing to fuse. For a logit `x`, `n` is the integer nearest to
-`x * log2(e)`, and `p` is a degree-6 polynomial in the rest, built from fma. For all logits up to 4096
-in magnitude it is within 0.89 units in the last place. Powers of two from 2<sup>-58</sup> down are zero. The constants are in
-[`silkern/float32.py`](../silkern/float32.py).
+Every operation is a float32 add, multiply, fma or divide, rounded to nearest. Every multiply-add is
+written as an fma, or its product is exact like that of a weight, so a compiler has nothing to fuse. For
+a logit `x`, one fma adds `x * log2(e)` to 1.5 * 2<sup>23</sup>, and subtracting that number again leaves
+the integer `n`. Two more take `n * ln(2)` from `x`, the larger part of `ln(2)` first, and `p` is a
+degree-6 polynomial in the rest, by Horner's rule with one fma for each step. For all logits up to 4096
+in magnitude, `p` lies between 0.70 and 1.42 and is within 0.90 units in the last place. Powers of two from 2<sup>-58</sup> down are zero. The constants are
+in [`silkern/float32.py`](../silkern/float32.py).
 
-Apple GPUs flush subnormal numbers to zero and NVIDIA GPUs keep them, so no result may be one. A
-running value below 2<sup>-100</sup> in magnitude therefore becomes zero whenever it was rescaled, after each
-merge, and before the final division.
+Apple GPUs before the M6 flush subnormal numbers to zero and NVIDIA GPUs keep them, so no result may be
+one. A running value below 2<sup>-100</sup> in magnitude therefore becomes +0 before every chunk, after
+each merge, and before the final division, even if the power of two was 1 or the other partial is empty.
 
 ## What is guaranteed
 

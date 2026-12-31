@@ -49,7 +49,7 @@ def test_how_the_work_is_divided_changes_no_bit(value_dim) -> None:
         assert torch.equal(_attention(keys, values, **options), default), options
     for options, message in (
         ({"shared": 3}, "1, 2, 4 or 8"), ({"parts": 4}, "from 8 to 64"), ({"parts": 24}, "power of two"),
-        ({"parts": 8.0}, "integer"), ({"portable": False}, "in float16"),
+        ({"parts": 8.0}, "integer"), ({"portable": False}, "in float16"), ({"portable": None}, "True or False"),
     ):
         with pytest.raises(SilkernError, match=message):
             _attention(keys, values, **options)

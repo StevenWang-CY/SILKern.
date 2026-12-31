@@ -25,7 +25,11 @@ partial results takes no exponential and rounds nothing but the sum.
 
 - The eight-token chunks of a strand go to two chains in turn, which are merged like partial results.
 - `peak`, the last field of a partial result, is an integer: weights are relative to `2**peak`. It used to
-  be the largest logit.
+  be the largest logit. The shapes and types stay the same, so all ranks need the same major version.
+- Logits have to be below 2<sup>21</sup> in magnitude. A logit of minus infinity used to have the weight 0,
+  and now gives NaN.
+- Attention over a single token returns its value to within one unit in the last place. It used to return
+  the value itself.
 - `attend_cuda` returns as many parts as the work was divided into, up to two for each strand. It used
   to return one for each strand. If `out=` is given, its size decides.
 - By default, `attend_mlx` returns one, four or eight parts, or more for wide values. The number now

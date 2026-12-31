@@ -91,8 +91,8 @@ MATRIX = (
     Cell(width=300, strands=4, heads=8, key_dim=128, value_dim=128, dtype="float16"),
     Cell(width=300, strands=4, batch=2, heads=8, key_dim=256, value_dim=256, dtype="bfloat16"),
     Cell(width=513, block_size=64, key_dim=128, value_dim=96, dtype="bfloat16"),
-    Cell(width=2048, block_size=64, batch=2, key_dim=64, value_dim=64),
-    Cell(width=4097, block_size=64, batch=1, heads=1),
+    Cell(width=2048, block_size=64, batch=2, key_dim=64, value_dim=64, dtype="bfloat16"),
+    Cell(width=4097, block_size=64, batch=1, heads=1, dtype="float16"),
     Cell(width=16384, block_size=64, batch=1, heads=1, strands=8),
 )
 
@@ -154,8 +154,8 @@ class Backend:
     device = "Python"
     attention = True
     metadata: dict[str, Any] = {}
-    #: How far the output of ``portable=False`` may lie from the reference, for values up to 4, and
-    #: whether it rounds the queries to the type of the cache.
+    #: How far the output of ``portable=False`` may lie from the reference, for values drawn from
+    #: N(0, 1), and whether it rounds the queries to the type of the cache.
     near, rounds_queries = 2**-14, False
 
     def divisions(self, cell: Cell, segments: int) -> list[dict[str, Any]]:

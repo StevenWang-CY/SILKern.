@@ -2,16 +2,16 @@
 
 A Python float holds a binary64 value. Each function takes binary32 values and
 returns the correctly rounded binary32 result of one operation. SILKern's kernels are
-built from the same operations and write every multiply-add as an fma. A product is
-never the operand of a separate addition, so a compiler that likes to fuse the two
-finds nothing to change.
+built from the same operations and write every multiply-add as an fma. The only products
+that go into a separate addition are weights, and those are exact, so a compiler that
+likes to fuse the two finds nothing to change.
 
 A weight is a number near 1 and a power of two, and what is summed is relative to the
 largest power so far. When that grows, or when two partial results join, the smaller one
 is multiplied by a power of two, which only changes its exponent.
 
-Apple GPUs flush subnormal numbers to zero and others keep them, so no result may be
-one. Two rules see to that: a power of 2**-58 or less is zero, and a running value that
+Apple GPUs before the M6 flush subnormal numbers to zero and others keep them, so no
+result may be one. Two rules see to that: a power of 2**-58 or less is zero, and a running value that
 was scaled is zero below 2**-100. Both are far under one ulp of any sum that matters.
 """
 
@@ -25,7 +25,7 @@ LOG2_E = c_float(1 / math.log(2)).value
 LN2_HIGH = 0.693145751953125  # Fifteen significant bits, so x - n * LN2_HIGH is exact.
 LN2_LOW = c_float(math.log(2) - LN2_HIGH).value
 #: exp(r) on [-ln2/2, ln2/2], highest power first. For all x up to 4096 in magnitude, split() is
-#: within 0.89 ulp.
+#: within 0.90 ulp.
 EXP_COEFFICIENTS = tuple(
     c_float(c).value
     for c in (0.0013814538, 0.008368745, 0.04166839, 0.16666521, 0.49999994, 1.0, 1.0)
@@ -65,9 +65,7 @@ def settle(x: float) -> float:
 
 
 def split(x: float) -> tuple[float, float]:
-    """``(p, n)`` with exp(x) = p * 2**n, an integer ``n``, and ``p`` between 0.70 and 1.42."""
-    if not math.isfinite(x):
-        return math.nan, x
+    """``(p, n)`` with exp(x) = p * 2**n, an integer ``n``, and ``p`` between 0.68 and 1.46."""
     n = fma(x, LOG2_E, ROUND_TO_INTEGER) - ROUND_TO_INTEGER
     r = fma(n, -LN2_LOW, fma(n, -LN2_HIGH, x))
     p = EXP_COEFFICIENTS[0]

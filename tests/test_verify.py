@@ -67,6 +67,20 @@ class BatchDependent(Backend):
         return partial._replace(values=nudged)
 
 
+class LayoutShows(Backend):
+    """Off by one unit in the last place when its arrays lie in memory in another way."""
+
+    def array(self, data, dtype="int32", layout=0):
+        self.layout = layout
+        return super().array(data, dtype, layout)
+
+    def attend(self, *arrays, **options):
+        partial = super().attend(*arrays, **options)
+        nudge = 1 + self.layout * 2**-23
+        return partial._replace(values=[[[[v * nudge for v in head] for head in row] for row in part]
+                                        for part in partial.values])
+
+
 class Flaky(Backend):
     """Ignores new inputs and replays its first answer."""
 
@@ -169,6 +183,17 @@ class RanksShow(OneKind):
         return 1 + segments * 2**-20
 
 
+class AloneShows(OneKind):
+    """Other bits when a row is computed alone, and only with ``portable=False``."""
+
+    def attend(self, queries, *arrays, portable=True):
+        partial = super().attend(queries, *arrays, portable=portable)
+        if portable or len(queries) > 1:
+            return partial
+        return partial._replace(weight=[[[w * (1 + 2**-20) for w in row] for row in part]
+                                        for part in partial.weight])
+
+
 class FarOff(OneKind):
     """The same bits everywhere, but the wrong ones."""
 
@@ -187,11 +212,13 @@ class FarOff(OneKind):
     (OneKind, set()),
     (RanksShow, {"one_kind"}),
     (FarOff, {"one_kind"}),
+    (AloneShows, {"one_kind"}),
     (Shuffled, {"localize", "attention", "degrees", "repeat"}),
     (OneStrandPerRank, {"attention", "degrees"}),
     (NeighboursFirst, {"attention", "degrees", "folded"}),
     (NextSlot, {"attention", "batch"}),
     (BatchDependent, {"batch"}),
+    (LayoutShows, {"repeat"}),
     (Flaky, {"batch"}),
 ])
 def test_each_mutant_trips_its_checks(mutant, caught) -> None:

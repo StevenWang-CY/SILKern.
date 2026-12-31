@@ -162,7 +162,7 @@ def test_a_launch_is_divided_by_its_size(monkeypatch) -> None:
 
 
 def test_six_heads_go_two_at_a_time_and_seven_go_four(monkeypatch) -> None:
-    """Heads that do not come out even are computed more than once: three of six, or one of seven."""
+    """Four at a time would compute the last of six heads three times over, but of seven only twice."""
     assert [_divided(monkeypatch, 8, members, 32)[1] for members in (4, 5, 6, 7, 8, 9, 12)] == [
         4, 2, 2, 4, 4, 4, 4]
 
@@ -259,7 +259,7 @@ def test_malformed_selections_are_refused(index, replacement) -> None:
     dict(keys=mx.zeros((8, 1, 64))), dict(values=mx.zeros((9, 1, 32))),
     dict(values=mx.zeros((8, 1, 32), dtype=mx.float16)), dict(slots=mx.zeros((1, 4))),
     dict(counts=mx.zeros((2,), dtype=mx.int32)), dict(parts=2), dict(parts=0), dict(shared=3),
-    dict(chains=3),
+    dict(portable=None), dict(chains=3),
 ])
 def test_malformed_attention_inputs_are_refused(change) -> None:
     good = dict(

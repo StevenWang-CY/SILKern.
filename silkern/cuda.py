@@ -309,7 +309,8 @@ if triton is not None:
                         mask=inside[:, None] & (channel[None, :] < VALUE_DIM), other=0.0)
             logits = tl.where(inside[None, :], tl.dot(q.to(k.dtype), k) * scale, float("-inf"))
             top = tl.maximum(peak, tl.math.ceil(tl.max(logits, axis=1) * 1.44269504))
-            share, rescale = tl.exp(logits - top[:, None] * 0.693147181), _power_of_two(peak - top)
+            share = tl.exp(tl.fma(top[:, None], -0.693147181, logits))
+            rescale = _power_of_two(peak - top)
             total = tl.dot(share.to(v.dtype), v, acc=total * rescale[:, None])
             added = tl.reshape(_fold_lanes(tl.reshape(share, (SHARED, 1, 16)), one), (SHARED,))
             weight = tl.fma(weight, rescale, added)
@@ -632,6 +633,8 @@ def attend_cuda(
     _, segments = _tensor(torch, "counts", counts, (batch, None), (torch.int32,))
     check_attention(
         heads=heads, groups=groups, key_dim=key_dim, value_dim=value_dim, segments=segments)
+    if portable not in (True, False):  # None would silently give up the reference's bits.
+        raise SilkernError("portable must be True or False")
     if not portable and keys.dtype not in _product_dtypes(torch, keys.device):
         raise SilkernError(
             "portable=False needs a cache in float16, or in bfloat16 from compute capability 8.0 on")

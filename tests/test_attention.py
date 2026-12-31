@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+import struct
 
 import pytest
 
@@ -109,9 +110,20 @@ def test_nan_in_a_selected_token_reaches_the_output(attending, where, tokens, st
     slots, counts = attending.localize(
         *(attending.array(x) for x in ([0], [[0, 1, 2]], [list(tokens)])),
         block_size=8, dcp_size=1, dcp_rank=0, strands=strands)
-    output = attending.combine([attending.attend(
-        *(attending.array(x, "float32") for x in ([good[0]], keys, values)), slots, counts)])
-    assert all(math.isnan(v) for v in attending.tolist(output)[0][0])
+    for options in ({},) if attending.name == "reference" else ({}, {"portable": False}):
+        output = attending.combine([attending.attend(
+            *(attending.array(x, "float16") for x in ([good[0]], keys, values)), slots, counts, **options)])
+        assert all(math.isnan(v) for v in attending.tolist(output)[0][0])
+
+
+def test_portable_makes_a_difference(attending) -> None:
+    """The control for the check of GPUs of one kind, which a kernel would pass that ignores the option."""
+    if attending.name == "reference":
+        pytest.skip("the reference has one arithmetic")
+    fixture = Fixture(Cell(width=100, batch=1, dtype="float16"), 4)
+    default, other = (attending.tolist(attending.combine(_attend(attending, fixture, 1, portable=portable)))
+                      for portable in (True, False))
+    assert not _same(default, other)
 
 
 @pytest.mark.parametrize("strands, levels", [(1, (0, 0, 1, 0, 2)), (1, (0, 2, 1)), (4, (0, 2, 1, 2))],
@@ -139,11 +151,11 @@ def test_a_value_that_has_all_but_vanished_is_zero(attending, strands, levels, s
         assert all((x > 0.0) is kept for x in attending.tolist(attending.combine(partial))[0][0])
 
 
-@pytest.mark.parametrize("value, output", [(2.0**-99, 2.0**-99), (2.0**-101, 0.0)])
+@pytest.mark.parametrize("value, output", [(2.0**-99, 2.0**-99), (2.0**-100, 2.0**-100), (2.0**-101, 0.0)])
 def test_a_tiny_sum_is_zero_when_it_is_divided(attending, value, output) -> None:
     one, only = [[[1.0] * 32]], [[[value] * 32]]
     partial = attending.attend(*(attending.array(x, "float32") for x in (one, one, only)),
-                               attending.array([[0]]), attending.array([[1]]))
+                               attending.array([[0]]), attending.array([[1]]), scale=0.0)
     assert attending.tolist(attending.combine(partial)) == [[[output] * 32]]
 
 
@@ -180,10 +192,41 @@ def test_every_strand_has_the_bits_of_the_reference(attending, cell) -> None:
             assert _same(attending.tolist(ours), want)
 
 
+def _next(x: float, towards: float) -> float:
+    """The binary32 value next to a negative ``x``."""
+    (bits,) = struct.unpack("<i", struct.pack("<f", x))
+    return struct.unpack("<f", struct.pack("<i", bits + (1 if towards < x else -1)))[0]
+
+
+def test_what_vanishes_inside_a_chain_does_not_round_the_next_sum(attending) -> None:
+    """The first value falls to 2**-100.4 in two steps. If it were kept, it would round up the sum with the
+    last token of the chain, whose weight is about 2**-57."""
+    size, step = 40, 50 * math.log(2)
+    level = [0.0] * 16 + [step] * 8 + [0.0] * 8 + [2 * step] * 7 + [2 * step - 57 * math.log(2) + 0.1]
+    value = [0.75] + [0.0] * (size - 2) + [2.0**-20]
+    keys, values = ([[[single(x)] * 32] for x in column] for column in (level, value))
+    partial = attending.attend(
+        *(attending.array(x, "float32") for x in ([[[1 / 32] * 32]], keys, values)),
+        attending.array([list(range(size))]), attending.array([[size]]), scale=1.0)
+    (p, n), (_, peak) = split(single(level[-1])), split(single(2 * step))
+    assert _same(attending.tolist(attending.fold(partial).values), [[[[p * 2.0 ** (n - peak - 20)] * 32]]])
+
+
 def test_every_weight_has_the_bits_of_the_reference(attending) -> None:
     """Token ``t`` of a row has a logit of our choice and the value 1 in channel ``t`` alone."""
     rng, rows = random.Random(3), 500
-    logits = [[0.0] + [single(rng.uniform(-41, 0)) for _ in range(7)] for _ in range(rows)]
+    chosen = [-27.3677197, -31.5147038, -4.43881083, -34.3018494, -6.56651449, -18.3528061, -32.5805931, -24.9556828]
+    for k in range(1, 59):  # The two logits between which the exponent changes from 1 - k to -k.
+        x = single((0.5 - k) * math.log(2))
+        while split(x)[1] <= -k:
+            x = _next(x, math.inf)
+        while split(x)[1] > -k:
+            x = _next(x, -math.inf)
+        chosen += [x, _next(x, math.inf)]
+    chosen = [single(x) for x in chosen] + [single(rng.uniform(-41, 0)) for _ in range(7 * rows - len(chosen))]
+    # Most rows have their largest logit at 0, and the last ones at the borders of what the contract allows.
+    highest = [0.0] * (rows - 100) + [2.0**21 - 1, 64 - 2.0**21] * 50
+    logits = [[top] + [single(top + x) for x in chosen[7 * row : 7 * row + 7]] for row, top in enumerate(highest)]
     keys = [[[logit] + [0.0] * 31] for row in logits for logit in row]
     values = [[[float(channel == t) for channel in range(32)]] for _ in range(rows) for t in range(8)]
     partial = attending.attend(
@@ -193,7 +236,27 @@ def test_every_weight_has_the_bits_of_the_reference(attending) -> None:
         attending.array([[8]] * rows), scale=1.0)
     weights = [head[0][:8] for head in attending.tolist(partial.values)[0]]
     exponentials = [[split(logit) for logit in row] for row in logits]
-    assert _same(weights, [[p * power_of_two(n) for p, n in row] for row in exponentials])
+    assert _same(weights, [[p * power_of_two(n - row[0][1]) for p, n in row] for row in exponentials])
+
+
+def test_every_weight_is_an_exponential_on_gpus_of_one_kind(attending) -> None:
+    """``portable=False`` promises no bits, but its weights are right to the precision of their type."""
+    if attending.name == "reference":
+        pytest.skip("the reference has one arithmetic")
+    rng, rows = random.Random(4), 200
+    logits = [[top] + [top - rng.randrange(448) / 64 for _ in range(7)]
+              for top in (rng.randrange(-1280, 1280) / 64 for _ in range(rows))]
+    keys = [[[logit] + [0.0] * 31] for row in logits for logit in row]
+    values = [[[float(channel == t) for channel in range(32)]] for _ in range(rows) for t in range(8)]
+    partial = attending.attend(
+        attending.array([[[1.0] + [0.0] * 31]] * rows, "float32"),
+        attending.array(keys, "float16"), attending.array(values, "float16"),
+        attending.array([list(range(8 * row, 8 * row + 8)) for row in range(rows)]),
+        attending.array([[8]] * rows), scale=1.0, portable=False)
+    weights, peaks = (attending.tolist(x) for x in (attending.fold(partial).values, attending.fold(partial).peak))
+    for row, (ours,), (peak,) in zip(logits, weights[0], peaks[0], strict=True):
+        want = [math.exp(logit) * 2.0**-peak for logit in row]
+        assert ours[:8] == pytest.approx(want, rel=2**-18 if attending.name == "metal" else 2**-10, abs=0)
 
 
 def test_a_cuda_launch_is_divided_by_its_size() -> None:

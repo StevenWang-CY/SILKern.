@@ -56,14 +56,14 @@ go to two chains in turn, eight at a time, and the chains are merged like two st
 every chain is a unit of its own, which keeps more of the GPU busy. In a large one a unit can be two whole
 strands.
 
-**Arithmetic.** The same tree gives the same bits only if every node computes the same function on
-every device. All arithmetic is float32 add, multiply, fused multiply-add and divide, rounded to
-nearest. No product feeds a separate addition, so a compiler has nothing to fuse. On CUDA a series
-of additions is written as fused multiply-adds by one, because the LLVM snapshot in Triton 3.8 can
-reorder plain ones. LLVM 23.1 and Triton 3.9 keep their order. The exponential is a polynomial of
+**Arithmetic.** The same tree gives the same bits only if every node computes the same function on every
+device. All arithmetic is float32 add, multiply, fused multiply-add and divide, rounded to nearest. A
+multiply-add is written as fused or has an exact product, so a compiler has nothing to fuse. On CUDA a
+series of additions is written as fused multiply-adds by one, because the LLVM snapshot in Triton 3.8
+can reorder plain ones. LLVM 23.1 and Triton 3.9 keep their order. The exponential is a polynomial of
 fused multiply-adds, because math libraries differ between devices. A
-[reference](../silkern/reference.py) in plain Python defines every operation, and a backend is
-correct when it returns the same bits.
+[reference](../silkern/reference.py) in plain Python defines every operation, and a backend is correct
+when it returns the same bits.
 
 **Powers of two.** A partial result is relative to its largest weight, or a sum could overflow. When two
 of them join, the one with the smaller weights is scaled to the other. SILKern measures all partial results
@@ -95,12 +95,13 @@ the wire would make the output depend on the number of ranks again.
 cache, or drops it, and groups the slots by strand. A prefix sum over the counts of each strand gives
 every slot its place.
 
-**Attend** reads keys and values where they are. Gathering first moves them three times: read from
-the cache, written to a buffer, read again. A unit of work is a SIMD group on Metal and a program on
-CUDA. It takes [eight tokens at a time](contract.md#attend) and weighs them against the largest so far,
-so one pass is enough. Heads that share keys and values share the reads too, up to four at a time on
-Metal and up to eight on CUDA. More would not fit in registers. In a launch that is too small to fill
-the GPU, fewer heads share, because each of them is then done sooner.
+**Attend** reads keys and values where they are. Gathering first moves them three times: read from the
+cache, written to a buffer, read again. A unit of work is a SIMD group on Metal and a program on CUDA.
+It takes [eight tokens at a time](contract.md#attend), or sixteen on tensor cores, and weighs them
+against the largest so far, so one pass is enough. Heads that share keys and values share the reads too:
+up to four at a time on Metal, and up to eight on CUDA or sixteen on tensor cores. More would not fit in
+registers. In a launch that is too small to fill the GPU, fewer heads share, because each of them is
+then done sooner.
 
 A logit is the sum of 32 runs of channels, one in each lane. On Metal, up to 32 logits fold at once:
 when two lanes meet, each of them goes on with half of the logits. That takes 31 exchanges between
@@ -194,7 +195,7 @@ by adding integers [[14]](#references).
 - Only attention is covered. The selection, the projections and the sampler must not depend on the
   number of ranks either.
 - The kernels compute the forward pass and no gradients.
-- Apple GPUs flush subnormal numbers. Equal bits between them and other devices need inputs that are
+- Apple GPUs before the M6 flush subnormal numbers. Equal bits between them and other devices need inputs that are
   zero or at least 2<sup>-20</sup> in magnitude.
 - In every measurement the ranks shared one GPU. The time of a collective between GPUs is not
   included.
